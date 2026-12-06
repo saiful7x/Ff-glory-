@@ -1,0 +1,248 @@
+package com.example.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.domain.model.EngineStatus
+import com.example.ui.theme.SaifulTheme
+
+@Composable
+fun TopHeaderBar(
+    engineStatus: EngineStatus,
+    formattedTimer: String,
+    onVipClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = SaifulTheme.palette
+    val isRunning = engineStatus == EngineStatus.RUNNING
+    val infiniteTransition = rememberInfiniteTransition(label = "status_dot")
+    val dotAlpha by infiniteTransition.animateFloat(
+        initialValue = if (isRunning) 0.35f else 0.85f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(800),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    val pillBg by animateColorAsState(
+        targetValue = when (engineStatus) {
+            EngineStatus.RUNNING -> palette.runningPillBg
+            EngineStatus.STOPPED -> palette.stopButtonBg
+            else -> palette.elevatedWell
+        },
+        label = "pill_bg"
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = when (engineStatus) {
+            EngineStatus.RUNNING -> palette.runningPillBorder
+            EngineStatus.STOPPED -> palette.stopButtonBorder
+            else -> palette.borderSubtle
+        },
+        label = "pill_border"
+    )
+    val statusDotColor = when (engineStatus) {
+        EngineStatus.RUNNING -> palette.neonGreen.copy(alpha = dotAlpha)
+        EngineStatus.STOPPED -> palette.neonRose
+        else -> palette.neonCyan
+    }
+    val statusTextColor = when (engineStatus) {
+        EngineStatus.RUNNING -> palette.neonGreen
+        EngineStatus.STOPPED -> palette.neonRose
+        else -> palette.textSecondary
+    }
+    val statusLabel = when (engineStatus) {
+        EngineStatus.RUNNING -> "${stringResource(R.string.status_running)} • $formattedTimer"
+        EngineStatus.STOPPED -> "${stringResource(R.string.status_stopped)} • $formattedTimer"
+        EngineStatus.IDLE -> "${stringResource(R.string.status_ready)} • $formattedTimer"
+        EngineStatus.INITIALIZING -> "Init • $formattedTimer"
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(palette.headerGlass)
+            .border(
+                width = 1.4.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        palette.neonCyan.copy(alpha = 0.85f),
+                        palette.neonPurple.copy(alpha = 0.75f),
+                        palette.neonCyan.copy(alpha = 0.65f)
+                    )
+                ),
+                shape = RoundedCornerShape(22.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Left: Emblem + Brand Title
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(palette.neonCyan, palette.neonGreen)
+                            ),
+                            shape = CircleShape
+                        )
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                        .background(palette.obsidianBg)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_saiful_emblem_1796567204048),
+                        contentDescription = stringResource(R.string.cd_app_emblem),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Text(
+                    text = stringResource(R.string.brand_header),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Right: VIP Badge + Running Timer Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // VIP Badge (tappable to open Engine Diagnostics & Compatibility)
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(palette.obsidianBg)
+                        .border(
+                            width = 2.dp,
+                            brush = Brush.sweepGradient(
+                                colors = listOf(
+                                    palette.neonCyan,
+                                    palette.neonPurple,
+                                    palette.neonMagenta,
+                                    palette.neonAmber,
+                                    palette.neonCyan
+                                )
+                            ),
+                            shape = CircleShape
+                        )
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.cd_vip_badge),
+                            onClick = onVipClick
+                        )
+                        .testTag("vip_badge_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WorkspacePremium,
+                            contentDescription = stringResource(R.string.cd_vip_badge),
+                            tint = palette.neonAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "VIP",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.textPrimary
+                        )
+                    }
+                }
+
+                // Running Timer Pill
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .border(width = 1.dp, color = pillBorder, shape = CircleShape)
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                        .testTag("running_timer_pill")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusTextColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}

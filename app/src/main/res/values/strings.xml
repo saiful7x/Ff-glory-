@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Saiful Glory Pro</string>
+    <string name="brand_header">SAIFUL GLORY PRO</string>
+    <string name="brand_engine_setup">SAIFUL ENGINE SETUP</string>
+    <string name="brand_console_title">LIVE CONSOLE</string>
+    <string name="splash_title">Initializing Engine, Please Wait</string>
+    <string name="splash_subtitle">Loading bundled RUDP registries, protocol codecs, and OkHttp bridge client...</string>
+    <string name="mode_server_connected">ONLINE</string>
+    <string name="mode_server_offline">OFFLINE</string>
+    <string name="status_idle">Offline</string>
+    <string name="status_ready">Ready</string>
+    <string name="status_running">Online</string>
+    <string name="status_stopped">Paused</string>
+    <string name="btn_start">START</string>
+    <string name="btn_stop">STOP</string>
+    <string name="btn_restart">RESTART</string>
+    <string name="command_hint">Enter command...</string>
+    <string name="cd_app_emblem">Saiful Glory Pro Emblem</string>
+    <string name="cd_vip_badge">VIP Status &amp; Engine Diagnostics</string>
+    <string name="cd_copy_logs">Copy console logs</string>
+    <string name="cd_clear_logs">Clear console logs</string>
+    <string name="cd_guest_setup">Open Guest Account &amp; Guild Setup</string>
+    <string name="cd_server_settings">Open Server &amp; Mode Settings</string>
+    <string name="cd_send_command">Send command</string>
+    <string name="cd_scroll_bottom">Scroll console to latest output</string>
+</resources>
