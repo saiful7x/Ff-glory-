@@ -127,6 +127,7 @@ fun SaifulGloryProScreen(
                     LiveConsoleCard(
                         logs = state.logs,
                         bridgeStats = state.bridgeStats,
+                        liveTeams = state.liveTeams,
                         notices = state.notices,
                         engineStatus = state.engineStatus,
                         setupStage = state.setupStage,

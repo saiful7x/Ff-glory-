@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -68,6 +67,7 @@ import com.example.R
 import com.example.domain.model.BridgeStatsSnapshot
 import com.example.domain.model.ConsoleLogLine
 import com.example.domain.model.EngineStatus
+import com.example.domain.model.LiveTeamGroup
 import com.example.domain.model.LogStyle
 import com.example.domain.model.NoticeItem
 import com.example.domain.model.Region
@@ -80,6 +80,7 @@ import kotlinx.coroutines.launch
 fun LiveConsoleCard(
     logs: List<ConsoleLogLine>,
     bridgeStats: BridgeStatsSnapshot?,
+    liveTeams: List<LiveTeamGroup>,
     notices: List<NoticeItem>,
     engineStatus: EngineStatus,
     setupStage: SetupStage,
@@ -99,10 +100,26 @@ fun LiveConsoleCard(
     val palette = SaifulTheme.palette
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    // 0 = Combined (Client + Server), 1 = Server Logs Only, 2 = Client Logs Only
-    var streamFilter by remember { mutableIntStateOf(0) }
+    // 0 = Summary (VIP Engine Box), 1 = All Logs, 2 = Server Logs, 3 = Client Logs
+    var streamMode by remember { mutableIntStateOf(1) }
+    var autoSwitchedOnConnect by remember { mutableStateOf(false) }
 
-    val combinedLines: List<ConsoleLogLine> = remember(logs, bridgeStats, streamFilter) {
+    LaunchedEffect(serverConnectionState is ServerConnectionState.Connected, bridgeStats != null) {
+        if (serverConnectionState is ServerConnectionState.Connected && bridgeStats != null && !autoSwitchedOnConnect) {
+            streamMode = 0
+            autoSwitchedOnConnect = true
+        } else if (serverConnectionState !is ServerConnectionState.Connected) {
+            autoSwitchedOnConnect = false
+        }
+    }
+
+    LaunchedEffect(setupStage) {
+        if (setupStage == SetupStage.AWAITING_REGION || setupStage == SetupStage.AWAITING_GUILD_UID) {
+            streamMode = 1
+        }
+    }
+
+    val combinedLines: List<ConsoleLogLine> = remember(logs, bridgeStats, streamMode) {
         val serverConverted = bridgeStats?.logs.orEmpty().mapIndexed { idx, entry ->
             val style = when (entry.level.lowercase()) {
                 "error", "err" -> LogStyle.ERROR_ROSE
@@ -119,17 +136,17 @@ fun LiveConsoleCard(
                 showAccentBar = style == LogStyle.ERROR_ROSE || style == LogStyle.SUCCESS_GREEN
             )
         }
-        when (streamFilter) {
-            1 -> if (serverConverted.isNotEmpty()) serverConverted else listOf(
+        when (streamMode) {
+            2 -> if (serverConverted.isNotEmpty()) serverConverted else listOf(
                 ConsoleLogLine(999_001L, "[*] No server logs received yet from GET /api/stats.", LogStyle.MUTED)
             )
-            2 -> logs
+            3 -> logs
             else -> logs + serverConverted
         }
     }
 
-    LaunchedEffect(combinedLines.size) {
-        if (combinedLines.isNotEmpty()) {
+    LaunchedEffect(combinedLines.size, streamMode) {
+        if (streamMode != 0 && combinedLines.isNotEmpty()) {
             listState.animateScrollToItem(combinedLines.lastIndex)
         }
     }
@@ -261,7 +278,7 @@ fun LiveConsoleCard(
 
             HorizontalDivider(color = palette.borderSubtle, thickness = 1.dp)
 
-            // Quick-Controls Strip (All functional backend modules)
+            // Quick-Controls Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -322,7 +339,7 @@ fun LiveConsoleCard(
                 )
             }
 
-            // Live Telemetry & Stream Filter Strip
+            // Live Telemetry & Stream Mode Switcher (Dashboard / All / Server / Client)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,7 +351,7 @@ fun LiveConsoleCard(
                 val statsSummary = if (bridgeStats != null) {
                     "Matches: ${bridgeStats.totalMatches} • Active: ${bridgeStats.totalActiveMatches} • ${bridgeStats.expPerHour} EXP/h"
                 } else {
-                    "Not polling — connect Python backend (:20000)"
+                    "Offline — connect Python (:20000)"
                 }
                 Text(
                     text = statsSummary,
@@ -348,8 +365,8 @@ fun LiveConsoleCard(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("All", "Server", "Client").forEachIndexed { idx, label ->
-                        val active = streamFilter == idx
+                    listOf("Summary", "All", "Server", "Client").forEachIndexed { idx, label ->
+                        val active = streamMode == idx
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
@@ -359,8 +376,9 @@ fun LiveConsoleCard(
                                     if (active) palette.neonCyan else palette.borderSubtle,
                                     RoundedCornerShape(6.dp)
                                 )
-                                .clickable(role = Role.Tab) { streamFilter = idx }
+                                .clickable(role = Role.Tab) { streamMode = idx }
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .testTag("stream_mode_$idx")
                         ) {
                             Text(
                                 text = label,
@@ -373,7 +391,6 @@ fun LiveConsoleCard(
                 }
             }
 
-            // Optional Live Notice Banner from /api/notices
             val activeNotice = notices.firstOrNull { it.active }
             if (activeNotice != null) {
                 Row(
@@ -398,7 +415,7 @@ fun LiveConsoleCard(
 
             HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f), thickness = 1.dp)
 
-            // Terminal Viewport
+            // Terminal / VIP Engine Summary Viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -414,24 +431,37 @@ fun LiveConsoleCard(
                         .alpha(0.08f)
                 )
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("console_log_list"),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 10.dp,
-                        bottom = 64.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(
-                        items = combinedLines,
-                        key = { it.id }
-                    ) { line ->
-                        ConsoleLogRow(line = line)
+                if (streamMode == 0) {
+                    LiveDashboardBox(
+                        connectionState = serverConnectionState,
+                        selectedRegion = selectedRegion,
+                        guildUid = guildUid,
+                        bridgeStats = bridgeStats,
+                        liveTeams = liveTeams,
+                        onShowLogsClick = { streamMode = 1 },
+                        onOpenBackendSetup = onOpenBackendSetup,
+                        modifier = Modifier.fillMaxSize().padding(bottom = 52.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("console_log_list"),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 10.dp,
+                            bottom = 64.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(
+                            items = combinedLines,
+                            key = { it.id }
+                        ) { line ->
+                            ConsoleLogRow(line = line)
+                        }
                     }
                 }
 
@@ -494,7 +524,9 @@ fun LiveConsoleCard(
                             role = Role.Button,
                             onClickLabel = stringResource(R.string.cd_scroll_bottom),
                             onClick = {
-                                if (combinedLines.isNotEmpty()) {
+                                if (streamMode == 0) {
+                                    streamMode = 1
+                                } else if (combinedLines.isNotEmpty()) {
                                     coroutineScope.launch {
                                         listState.animateScrollToItem(combinedLines.lastIndex)
                                     }
@@ -526,125 +558,5 @@ fun LiveConsoleCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TrafficDot(color: Color) {
-    Box(
-        modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(color)
-    )
-}
-
-@Composable
-private fun DashboardChip(
-    icon: ImageVector,
-    label: String,
-    accent: Color,
-    onClick: () -> Unit,
-    tag: String
-) {
-    val palette = SaifulTheme.palette
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.elevatedWell)
-            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp)
-            .testTag(tag)
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp))
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun QuickPromptPill(
-    text: String,
-    color: Color,
-    onClick: () -> Unit,
-    tag: String
-) {
-    val palette = SaifulTheme.palette
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(palette.panelSurface.copy(alpha = 0.95f))
-            .border(1.dp, color.copy(alpha = 0.75f), CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-            .testTag(tag)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = color,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-private fun ConsoleLogRow(line: ConsoleLogLine) {
-    val palette = SaifulTheme.palette
-    val textColor = when (line.style) {
-        LogStyle.MUTED -> palette.textMuted
-        LogStyle.INFO_CYAN -> palette.neonCyanSoft
-        LogStyle.SUCCESS_GREEN -> palette.neonGreen
-        LogStyle.WARNING_AMBER -> palette.neonAmber
-        LogStyle.ERROR_ROSE -> palette.neonRose
-        LogStyle.PROMPT_BLUE -> palette.neonBlue
-        LogStyle.BOX_BORDER -> palette.neonAmber
-        LogStyle.BOX_TITLE -> palette.neonCyan
-        LogStyle.BOX_OPTION_PRIMARY -> palette.neonGreen
-        LogStyle.BOX_OPTION_SECONDARY -> palette.neonPurple
-        LogStyle.PLAIN -> palette.textPrimary
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (line.showAccentBar) {
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(textColor.copy(alpha = 0.06f))
-                        .padding(vertical = 2.dp)
-                } else {
-                    Modifier
-                }
-            )
-    ) {
-        if (line.showAccentBar) {
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height(14.dp)
-                    .background(textColor)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-        Text(
-            text = line.text,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp
-            ),
-            color = textColor,
-            maxLines = 4
-        )
     }
 }
