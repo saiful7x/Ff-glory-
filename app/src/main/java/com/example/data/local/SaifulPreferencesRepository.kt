@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -18,11 +19,11 @@ data class PersistedConfig(
     val selectedRegion: Region = Region.BANGLADESH,
     val guildUid: String = "",
     val serverUrl: String = DEFAULT_BACKEND_URL,
-    val squadAccountCount: Int = 4
+    val squadAccountCount: Int = 4,
+    val rejoinEnabled: Boolean = true
 ) {
     companion object {
-        // Default Android emulator host loopback pointing to Python AIOHTTP WEB_PORT = 20000
-        const val DEFAULT_BACKEND_URL = "http://10.0.2.2:20000"
+        const val DEFAULT_BACKEND_URL = "http://127.0.0.1:20000"
     }
 }
 
@@ -33,6 +34,7 @@ class SaifulPreferencesRepository(private val context: Context) {
         val GUILD_UID = stringPreferencesKey("guild_uid")
         val SERVER_URL = stringPreferencesKey("server_url")
         val SQUAD_ACCOUNT_COUNT = intPreferencesKey("squad_account_count")
+        val REJOIN_ENABLED = booleanPreferencesKey("rejoin_enabled")
     }
 
     val configFlow: Flow<PersistedConfig> = context.saifulDataStore.data.map { prefs ->
@@ -40,7 +42,8 @@ class SaifulPreferencesRepository(private val context: Context) {
             selectedRegion = Region.fromCode(prefs[Keys.REGION]) ?: Region.BANGLADESH,
             guildUid = prefs[Keys.GUILD_UID] ?: "",
             serverUrl = prefs[Keys.SERVER_URL]?.takeIf { it.isNotBlank() } ?: PersistedConfig.DEFAULT_BACKEND_URL,
-            squadAccountCount = (prefs[Keys.SQUAD_ACCOUNT_COUNT] ?: 4).coerceIn(1, 4)
+            squadAccountCount = (prefs[Keys.SQUAD_ACCOUNT_COUNT] ?: 4).coerceIn(1, 4),
+            rejoinEnabled = prefs[Keys.REJOIN_ENABLED] ?: true
         )
     }
 
@@ -60,5 +63,9 @@ class SaifulPreferencesRepository(private val context: Context) {
 
     suspend fun saveSquadAccountCount(count: Int) {
         context.saifulDataStore.edit { it[Keys.SQUAD_ACCOUNT_COUNT] = count.coerceIn(1, 4) }
+    }
+
+    suspend fun saveRejoinEnabled(enabled: Boolean) {
+        context.saifulDataStore.edit { it[Keys.REJOIN_ENABLED] = enabled }
     }
 }

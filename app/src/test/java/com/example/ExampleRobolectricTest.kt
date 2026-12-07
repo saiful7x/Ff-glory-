@@ -30,21 +30,21 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `server bridge validates urls properly`() {
+    fun `server bridge validates urls and converts 0_0_0_0`() {
         val client = ServerBridgeClient()
         assertTrue(client.normalizeAndValidateUrl("").isFailure)
+        assertEquals(
+            "http://127.0.0.1:20000",
+            client.normalizeAndValidateUrl("http://0.0.0.0:20000").getOrThrow()
+        )
         assertEquals(
             "http://10.0.2.2:20000",
             client.normalizeAndValidateUrl("10.0.2.2:20000/").getOrThrow()
         )
-        assertEquals(
-            "http://127.0.0.1:20000",
-            client.normalizeAndValidateUrl("http://127.0.0.1:20000/").getOrThrow()
-        )
     }
 
     @Test
-    fun `console viewmodel keeps offline status honestly when backend is down`() = runBlocking {
+    fun `console viewmodel sequential config updates rejoin, bots, and guild cleanly`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = ConsoleViewModel(app)
 
@@ -57,11 +57,14 @@ class ExampleRobolectricTest {
         assertFalse(vm.uiState.value.serverConnectionState is ServerConnectionState.Connected)
 
         vm.selectRegion(Region.INDIA)
-        delay(100)
-        assertEquals(Region.INDIA, vm.uiState.value.selectedRegion)
-
+        vm.selectBotCountStep(3)
+        vm.selectRejoinStep(false)
         vm.setGuildUid("3045129876")
-        delay(100)
+        delay(150)
+
+        assertEquals(Region.INDIA, vm.uiState.value.selectedRegion)
+        assertEquals(3, vm.uiState.value.squadAccountCount)
+        assertFalse(vm.uiState.value.rejoinEnabled)
         assertEquals("3045129876", vm.uiState.value.guildUid)
 
         vm.stopEngine()

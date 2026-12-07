@@ -4,8 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.PersistedConfig
-import com.example.data.local.ProjectAssetsRepository
 import com.example.data.local.SaifulPreferencesRepository
+import com.example.data.remote.FirebaseRealtimeClient
 import com.example.data.remote.ServerBridgeClient
 import com.example.data.remote.ServerProbeResult
 import com.example.domain.model.AdminCouponItem
@@ -17,21 +17,17 @@ import com.example.domain.model.AuthSessionState
 import com.example.domain.model.BridgeStatsSnapshot
 import com.example.domain.model.ClanSnapshot
 import com.example.domain.model.ConsoleLogLine
-import com.example.domain.model.DeviceProfile
-import com.example.domain.model.DiagnosticItem
 import com.example.domain.model.EngineStatus
-import com.example.domain.model.GlorySnapshot
+import com.example.domain.model.FirebaseSyncState
 import com.example.domain.model.LiveTeamGroup
 import com.example.domain.model.LogStyle
 import com.example.domain.model.NoticeItem
-import com.example.domain.model.ProtobufSchemaSummary
 import com.example.domain.model.Region
-import com.example.domain.model.RudPMessageEntry
 import com.example.domain.model.ServerConnectionState
 import com.example.domain.model.SetupStage
 import com.example.domain.model.SquadBotCredential
-import com.example.domain.protocol.ProtocolCodec
-import kotlinx.coroutines.Dispatchers
+import com.example.overlay.OverlaySnapshot
+import com.example.overlay.OverlayStateBridge
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,23 +36,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 data class ConsoleUiState(
     val showSplash: Boolean = true,
     val initProgress: Int = 0,
-    val initStepLabel: String = "Preparing OkHttp Session Client...",
-    val initStepCount: String = "(1/4)",
+    val initStepLabel: String = "Connecting Engine & Firebase...",
+    val initStepCount: String = "(1/3)",
     val engineStatus: EngineStatus = EngineStatus.IDLE,
     val setupStage: SetupStage = SetupStage.IDLE,
     val elapsedSeconds: Int = 0,
     val selectedRegion: Region = Region.BANGLADESH,
     val guildUid: String = "",
     val squadAccountCount: Int = 4,
+    val rejoinEnabled: Boolean = true,
+    val creationPercent: Int = 0,
+    val creationDoneCount: Int = 0,
+    val creationTotalCount: Int = 0,
+    val creationStageText: String = "",
     val serverUrl: String = PersistedConfig.DEFAULT_BACKEND_URL,
     val serverConnectionState: ServerConnectionState = ServerConnectionState.NotConfigured,
+    val firebaseSyncState: FirebaseSyncState = FirebaseSyncState.Idle,
     val bridgeStats: BridgeStatsSnapshot? = null,
     val liveTeams: List<LiveTeamGroup> = emptyList(),
     val liveClanInfo: ClanSnapshot? = null,
@@ -70,16 +71,11 @@ data class ConsoleUiState(
     val adminUsers: List<AdminUserItem> = emptyList(),
     val adminNotices: List<NoticeItem> = emptyList(),
     val adminHistory: List<AdminHistoryRow> = emptyList(),
-    val deviceProfiles: List<DeviceProfile> = emptyList(),
-    val archiveGlorySnapshot: GlorySnapshot = GlorySnapshot(0, "N/A"),
-    val archiveClanSnapshots: List<ClanSnapshot> = emptyList(),
-    val messageIdEntries: List<RudPMessageEntry> = emptyList(),
-    val protobufSchemas: List<ProtobufSchemaSummary> = ProtocolCodec.bundledSchemas,
     val logs: List<ConsoleLogLine> = emptyList(),
     val commandInput: String = "",
-    val showBackendSetupSheet: Boolean = false,
-    val showModulesSheet: Boolean = false,
-    val modulesInitialTab: Int = 0,
+    val adminApiMessage: String = "",
+    val showVipComingSoonDialog: Boolean = false,
+    val overlayActive: Boolean = false,
     val isBusy: Boolean = false
 ) {
     val formattedTimer: String
@@ -93,17 +89,20 @@ data class ConsoleUiState(
 class ConsoleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferences = SaifulPreferencesRepository(application.applicationContext)
-    private val assetsRepo = ProjectAssetsRepository(application.applicationContext)
     private val bridge = ServerBridgeClient()
+    private val firebase = FirebaseRealtimeClient()
     private val lineIdGenerator = AtomicLong(1L)
 
     private val _uiState = MutableStateFlow(ConsoleUiState())
     val uiState: StateFlow<ConsoleUiState> = _uiState.asStateFlow()
 
     private var pollingJob: Job? = null
+    private var creationProgressJob: Job? = null
+    private var pollTick = 0
 
     init {
         observeConfig()
+        observeOverlayBridge()
         initializeApp()
     }
 
@@ -115,9 +114,25 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                         selectedRegion = cfg.selectedRegion,
                         guildUid = cfg.guildUid,
                         serverUrl = cfg.serverUrl,
-                        squadAccountCount = cfg.squadAccountCount
+                        squadAccountCount = cfg.squadAccountCount,
+                        rejoinEnabled = cfg.rejoinEnabled
                     )
                 }
+                publishOverlaySnapshot()
+            }
+        }
+    }
+
+    private fun observeOverlayBridge() {
+        OverlayStateBridge.onToggleStartStop = {
+            if (_uiState.value.engineStatus == EngineStatus.RUNNING) stopEngine() else startEngine()
+        }
+        OverlayStateBridge.onCommandSubmitted = { cmd ->
+            processCommand(cmd)
+        }
+        viewModelScope.launch {
+            OverlayStateBridge.overlayActive.collect { active ->
+                _uiState.update { it.copy(overlayActive = active) }
             }
         }
     }
@@ -125,23 +140,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private fun initializeApp() {
         viewModelScope.launch {
             val steps = listOf(
-                "Initializing OkHttp CookieJar Client" to 25,
-                "Mapping 35 AIOHTTP REST Endpoints" to 52,
-                "Indexing 1,883 RUDP Message IDs" to 78,
-                "Loading Protocol Codec & Archive" to 100
+                "Initializing Summary Engine" to 35,
+                "Connecting Firebase RTDB (account-636da)" to 70,
+                "Probing Python Backend (:20000)" to 100
             )
             val snapshot = preferences.getSnapshot()
-            var devices: List<DeviceProfile> = emptyList()
-            var glory = GlorySnapshot(0, "N/A")
-            var clans: List<ClanSnapshot> = emptyList()
-            var msgIds: List<RudPMessageEntry> = emptyList()
-
-            withContext(Dispatchers.IO) {
-                devices = assetsRepo.loadDeviceProfiles()
-                glory = assetsRepo.loadGlorySnapshot()
-                clans = assetsRepo.loadClanHistorySnapshots()
-                msgIds = assetsRepo.loadMessageIds()
-            }
 
             for ((idx, pair) in steps.withIndex()) {
                 _uiState.update {
@@ -151,33 +154,57 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                         initProgress = pair.second
                     )
                 }
-                delay(200L)
+                delay(180L)
             }
 
             _uiState.update {
                 it.copy(
                     showSplash = false,
-                    deviceProfiles = devices,
-                    archiveGlorySnapshot = glory,
-                    archiveClanSnapshots = clans,
-                    messageIdEntries = msgIds,
                     logs = listOf(
-                        newLog("SAIFUL GLORY PRO Client Ready (No Demo/Fake Simulation).", LogStyle.INFO_CYAN, true),
-                        newLog("Backend Target: ${snapshot.serverUrl} — probing GET /api/ping...", LogStyle.MUTED)
+                        newLog("SAIFUL GLORY PRO Summary Ready.", LogStyle.INFO_CYAN, true),
+                        newLog("Tap START to configure Bots -> Rejoin -> Guild ID.", LogStyle.MUTED)
                     )
                 )
             }
+            publishOverlaySnapshot()
 
-            connectToBackend(snapshot.serverUrl, startPollingIfUp = true)
+            pingFirebaseAndLoadNotices()
+            val sharedUrl = firebase.fetchSharedBackendUrl().getOrNull()
+            val targetUrl = if (!sharedUrl.isNullOrBlank()) {
+                val normalized = bridge.normalizeAndValidateUrl(sharedUrl).getOrDefault(sharedUrl)
+                preferences.saveServerUrl(normalized)
+                normalized
+            } else {
+                snapshot.serverUrl
+            }
+            connectToBackend(targetUrl, startPollingIfUp = true)
         }
     }
 
     fun onCommandInputChange(value: String) = _uiState.update { it.copy(commandInput = value) }
-    fun setBackendSetupSheetVisible(visible: Boolean) = _uiState.update { it.copy(showBackendSetupSheet = visible) }
-    fun openModulesSheet(tabIndex: Int = 0) = _uiState.update {
-        it.copy(showModulesSheet = true, modulesInitialTab = tabIndex.coerceIn(0, 4))
+    fun setVipComingSoonVisible(visible: Boolean) = _uiState.update { it.copy(showVipComingSoonDialog = visible) }
+
+    fun pingFirebaseAndLoadNotices() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(firebaseSyncState = FirebaseSyncState.Syncing) }
+            firebase.pingDatabase()
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(firebaseSyncState = FirebaseSyncState.Connected(firebase.databaseUrl, msg)) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(firebaseSyncState = FirebaseSyncState.Error(err.message ?: "Firebase error")) }
+                }
+            firebase.fetchNotices()
+                .onSuccess { fbNotices ->
+                    if (fbNotices.isNotEmpty()) {
+                        _uiState.update { cur ->
+                            val merged = (fbNotices + cur.notices).distinctBy { it.id }
+                            cur.copy(notices = merged)
+                        }
+                    }
+                }
+        }
     }
-    fun closeModulesSheet() = _uiState.update { it.copy(showModulesSheet = false) }
 
     fun connectToBackend(rawUrl: String, startPollingIfUp: Boolean = true) {
         viewModelScope.launch {
@@ -185,13 +212,15 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(serverConnectionState = ServerConnectionState.NotConfigured, engineStatus = EngineStatus.IDLE)
                 }
-                appendLog("[OFFLINE] Backend URL is blank. Enter e.g. http://10.0.2.2:20000.", LogStyle.ERROR_ROSE, true)
+                publishOverlaySnapshot()
                 return@launch
             }
-            preferences.saveServerUrl(rawUrl)
+            val normalizedInput = bridge.normalizeAndValidateUrl(rawUrl).getOrDefault(rawUrl.trim())
+            preferences.saveServerUrl(normalizedInput)
             _uiState.update { it.copy(serverConnectionState = ServerConnectionState.Checking) }
+            publishOverlaySnapshot()
 
-            when (val res = bridge.ping(rawUrl)) {
+            when (val res = bridge.ping(normalizedInput)) {
                 is ServerProbeResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -205,12 +234,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                             engineStatus = EngineStatus.RUNNING
                         )
                     }
-                    appendLog(
-                        "[ONLINE] ${res.normalizedUrl}/api/ping -> HTTP ${res.statusCode} (${res.latencyMs}ms) | ${res.appName} ${res.version}",
-                        LogStyle.SUCCESS_GREEN,
-                        true
-                    )
-                    refreshBackendData(quiet = false)
+                    appendLog("[ONLINE] ${res.normalizedUrl} (${res.latencyMs}ms)", LogStyle.SUCCESS_GREEN, true)
+                    publishOverlaySnapshot()
+                    refreshBackendData(quiet = true)
                     if (startPollingIfUp) startLivePolling()
                 }
                 is ServerProbeResult.Failure -> {
@@ -223,11 +249,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                             liveTeams = emptyList()
                         )
                     }
-                    appendLog(
-                        "[OFFLINE] ${res.normalizedUrl}/api/ping unreachable: ${res.errorMessage}",
-                        LogStyle.ERROR_ROSE,
-                        true
-                    )
+                    appendLog("[OFFLINE] ${res.normalizedUrl}: ${res.errorMessage}", LogStyle.ERROR_ROSE, true)
+                    publishOverlaySnapshot()
                 }
             }
         }
@@ -236,73 +259,137 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun startEngine() {
         val state = _uiState.value
         if (state.serverConnectionState !is ServerConnectionState.Connected) {
-            appendLog("[*] Probing Python backend before starting...", LogStyle.INFO_CYAN, true)
-            connectToBackend(state.serverUrl, startPollingIfUp = true)
+            viewModelScope.launch {
+                val sharedUrl = firebase.fetchSharedBackendUrl().getOrNull()
+                val targetUrl = if (!sharedUrl.isNullOrBlank()) {
+                    val normalized = bridge.normalizeAndValidateUrl(sharedUrl).getOrDefault(sharedUrl)
+                    preferences.saveServerUrl(normalized)
+                    normalized
+                } else {
+                    state.serverUrl
+                }
+                val res = bridge.ping(targetUrl)
+                if (res is ServerProbeResult.Success) {
+                    _uiState.update {
+                        it.copy(
+                            serverConnectionState = ServerConnectionState.Connected(
+                                statusCode = res.statusCode,
+                                latencyMs = res.latencyMs,
+                                endpoint = res.normalizedUrl,
+                                appName = res.appName,
+                                version = res.version
+                            ),
+                            engineStatus = EngineStatus.RUNNING,
+                            setupStage = SetupStage.AWAITING_BOT_COUNT
+                        )
+                    }
+                    startLivePolling()
+                    appendLogs(ConsoleFormatters.botCountPromptBox { lineIdGenerator.getAndIncrement() })
+                    publishOverlaySnapshot()
+                } else {
+                    _uiState.update {
+                        val reason = (res as? ServerProbeResult.Failure)?.errorMessage ?: "Server unreachable"
+                        val endpoint = (res as? ServerProbeResult.Failure)?.normalizedUrl ?: targetUrl
+                        it.copy(serverConnectionState = ServerConnectionState.Unreachable(endpoint, reason))
+                    }
+                    appendLog("[OFFLINE] Server unreachable right now. Admin can update API in Admin Panel.", LogStyle.ERROR_ROSE, true)
+                    publishOverlaySnapshot()
+                }
+            }
             return
         }
-        _uiState.update { it.copy(engineStatus = EngineStatus.RUNNING, setupStage = SetupStage.AWAITING_REGION) }
+
+        _uiState.update {
+            it.copy(
+                engineStatus = EngineStatus.RUNNING,
+                setupStage = SetupStage.AWAITING_BOT_COUNT
+            )
+        }
         startLivePolling()
-        appendLogs(ConsoleFormatters.regionPromptBox { lineIdGenerator.getAndIncrement() })
+        appendLogs(ConsoleFormatters.botCountPromptBox { lineIdGenerator.getAndIncrement() })
+        publishOverlaySnapshot()
     }
 
     fun stopEngine() {
         val state = _uiState.value
+        creationProgressJob?.cancel()
         stopLivePolling()
         if (state.serverConnectionState !is ServerConnectionState.Connected) {
-            _uiState.update { it.copy(engineStatus = EngineStatus.STOPPED, setupStage = SetupStage.IDLE) }
-            appendLog("[!] Backend is offline. Polling stopped.", LogStyle.WARNING_AMBER, true)
+            _uiState.update {
+                it.copy(
+                    engineStatus = EngineStatus.STOPPED,
+                    setupStage = SetupStage.IDLE,
+                    creationPercent = 0
+                )
+            }
+            appendLog("[!] Stopped.", LogStyle.WARNING_AMBER, true)
+            publishOverlaySnapshot()
             return
         }
         viewModelScope.launch {
             bridge.pauseAllAccounts(state.serverUrl)
                 .onSuccess { paused ->
-                    _uiState.update { it.copy(engineStatus = EngineStatus.STOPPED, setupStage = SetupStage.IDLE) }
-                    appendLog("[STOP] POST /api/account/pause_all -> all_paused=$paused", LogStyle.ERROR_ROSE, true)
+                    _uiState.update {
+                        it.copy(
+                            engineStatus = EngineStatus.STOPPED,
+                            setupStage = SetupStage.IDLE,
+                            creationPercent = 0
+                        )
+                    }
+                    appendLog("[STOP] All bots paused=$paused", LogStyle.ERROR_ROSE, true)
+                    publishOverlaySnapshot()
                     refreshBackendData(quiet = true)
                 }
                 .onFailure { err ->
-                    appendLog("[ERR] /api/account/pause_all failed: ${err.message}", LogStyle.ERROR_ROSE, true)
+                    _uiState.update { it.copy(engineStatus = EngineStatus.STOPPED, setupStage = SetupStage.IDLE) }
+                    appendLog("[ERR] /api/account/pause_all: ${err.message}", LogStyle.ERROR_ROSE, true)
+                    publishOverlaySnapshot()
                 }
         }
     }
 
     fun restartEngine() {
         val url = _uiState.value.serverUrl
-        appendLog("[*] Re-syncing Python backend at $url...", LogStyle.WARNING_AMBER, true)
+        appendLog("[*] Re-connecting backend at $url...", LogStyle.WARNING_AMBER, true)
         connectToBackend(url, startPollingIfUp = true)
-    }
-
-    fun clearConsole() {
-        val state = _uiState.value
-        _uiState.update { it.copy(logs = listOf(newLog("Local terminal view cleared.", LogStyle.MUTED))) }
-        if (state.serverConnectionState is ServerConnectionState.Connected) {
-            viewModelScope.launch {
-                bridge.clearServerLogs(state.serverUrl)
-                    .onSuccess { appendLog("[OK] POST /api/logs/clear succeeded on server.", LogStyle.SUCCESS_GREEN) }
-                    .onFailure { appendLog("[ERR] /api/logs/clear: ${it.message}", LogStyle.ERROR_ROSE) }
-            }
-        }
     }
 
     fun selectRegion(region: Region) {
         viewModelScope.launch {
             preferences.saveRegion(region)
-            appendLog("[OK] Target Region: ${region.displayName}", LogStyle.SUCCESS_GREEN, true)
-            if (_uiState.value.setupStage == SetupStage.AWAITING_REGION) {
-                _uiState.update { it.copy(setupStage = SetupStage.AWAITING_GUILD_UID) }
-                appendLogs(ConsoleFormatters.guildPromptBox { lineIdGenerator.getAndIncrement() })
-            }
+            appendLog("[OK] Region: ${region.displayName}", LogStyle.SUCCESS_GREEN)
+            publishOverlaySnapshot()
         }
     }
 
-    fun setSquadAccountCount(count: Int) {
+    // Step 1: Bot Select (1..4) -> advances to Step 2 (Rejoin)
+    fun selectBotCountStep(count: Int) {
         val safe = count.coerceIn(1, 4)
         viewModelScope.launch {
             preferences.saveSquadAccountCount(safe)
-            appendLog("[*] Team bot count set to $safe (main.py max 4 per squad).", LogStyle.INFO_CYAN)
+            appendLog("[1/3] Bots selected: $safe", LogStyle.SUCCESS_GREEN, true)
+            if (_uiState.value.setupStage == SetupStage.AWAITING_BOT_COUNT) {
+                _uiState.update { it.copy(setupStage = SetupStage.AWAITING_REJOIN) }
+                appendLogs(ConsoleFormatters.rejoinPromptBox { lineIdGenerator.getAndIncrement() })
+            }
+            publishOverlaySnapshot()
         }
     }
 
+    // Step 2: Rejoin (ON/OFF) -> advances to Step 3 (Guild UID)
+    fun selectRejoinStep(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.saveRejoinEnabled(enabled)
+            appendLog("[2/3] Auto Rejoin: ${if (enabled) "ON" else "OFF"}", LogStyle.SUCCESS_GREEN, true)
+            if (_uiState.value.setupStage == SetupStage.AWAITING_REJOIN) {
+                _uiState.update { it.copy(setupStage = SetupStage.AWAITING_GUILD_UID) }
+                appendLogs(ConsoleFormatters.guildPromptBox { lineIdGenerator.getAndIncrement() })
+            }
+            publishOverlaySnapshot()
+        }
+    }
+
+    // Step 3: Guild UID -> Final Summary + Live Bot Creation Loading (25%..100%)
     fun setGuildUid(rawUid: String) {
         val cleaned = rawUid.trim()
         if (cleaned.isEmpty() || !cleaned.all { it.isDigit() } || cleaned.length !in 5..12) {
@@ -311,175 +398,246 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             preferences.saveGuildUid(cleaned)
-            appendLog("[OK] Guild UID set: $cleaned", LogStyle.SUCCESS_GREEN, true)
+            appendLog("[3/3] Guild UID: $cleaned", LogStyle.SUCCESS_GREEN, true)
             if (_uiState.value.setupStage == SetupStage.AWAITING_GUILD_UID) {
-                _uiState.update { it.copy(setupStage = SetupStage.ACTIVE_SESSION) }
-                createTeamOnBackend(_uiState.value.squadAccountCount)
+                launchFinalCreationFlow(cleaned)
+            } else {
+                publishOverlaySnapshot()
             }
+        }
+    }
+
+    private fun launchFinalCreationFlow(guild: String) {
+        val state = _uiState.value
+        val count = state.squadAccountCount.coerceIn(1, 4)
+        val region = state.selectedRegion
+        val rejoin = state.rejoinEnabled
+
+        _uiState.update {
+            it.copy(
+                setupStage = SetupStage.CREATING_BOTS,
+                creationPercent = 0,
+                creationDoneCount = 0,
+                creationTotalCount = count,
+                creationStageText = "Initializing $count-bot squad...",
+                isBusy = true
+            )
+        }
+        appendLogs(
+            ConsoleFormatters.finalLaunchSummaryBox(
+                nextId = { lineIdGenerator.getAndIncrement() },
+                region = region,
+                botCount = count,
+                rejoinEnabled = rejoin,
+                guildUid = guild
+            )
+        )
+        publishOverlaySnapshot()
+
+        viewModelScope.launch {
+            val activeUser = _uiState.value.authSession.username.ifBlank {
+                if (_uiState.value.adminLoggedIn) FirebaseRealtimeClient.FIXED_ADMIN_USERNAME else "operator"
+            }
+            launch { firebase.recordGuildLaunch(activeUser, guild, count, region.code) }
+
+            bridge.createTeam(state.serverUrl, region.code, guild, count, rejoin)
+                .onSuccess { msg ->
+                    appendLog("[FINAL] $msg", LogStyle.INFO_CYAN, true)
+                    pollBotCreationUntilComplete(state.serverUrl, count, guild, region.code)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            setupStage = SetupStage.ACTIVE_SESSION,
+                            creationStageText = "Failed: ${err.message}"
+                        )
+                    }
+                    appendLog("[ERR] /api/create_team: ${err.message}", LogStyle.ERROR_ROSE, true)
+                    publishOverlaySnapshot()
+                }
+        }
+    }
+
+    private fun pollBotCreationUntilComplete(serverUrl: String, targetCount: Int, guild: String, regionCode: String) {
+        creationProgressJob?.cancel()
+        creationProgressJob = viewModelScope.launch {
+            var sawCreatingTrue = false
+            var polls = 0
+            while (isActive && polls < 180) {
+                polls++
+                val progResult = bridge.fetchProgress(serverUrl)
+                val prog = progResult.getOrNull()
+                if (prog != null) {
+                    if (prog.creating) sawCreatingTrue = true
+                    val total = prog.total.takeIf { it > 0 } ?: targetCount.coerceAtLeast(1)
+                    val done = prog.done.coerceIn(0, total)
+                    val pct = if (!prog.creating && sawCreatingTrue) {
+                        100
+                    } else {
+                        ConsoleFormatters.computeCreationPercent(done, total)
+                    }
+
+                    _uiState.update { cur ->
+                        val updatedStats = cur.bridgeStats?.copy(creating = prog.creating, progressState = prog)
+                        cur.copy(
+                            bridgeStats = updatedStats,
+                            creationPercent = pct,
+                            creationDoneCount = if (!prog.creating && sawCreatingTrue) total else done,
+                            creationTotalCount = total,
+                            creationStageText = prog.stageText.ifBlank { "Creating bots $done/$total ($pct%)" }
+                        )
+                    }
+                    publishOverlaySnapshot()
+
+                    if (!prog.creating && (sawCreatingTrue || polls >= 3)) {
+                        break
+                    }
+                }
+                delay(600L)
+            }
+
+            // Final refresh & transition to live Summary
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    setupStage = SetupStage.ACTIVE_SESSION,
+                    creationPercent = 100
+                )
+            }
+            refreshBackendData(quiet = true)
+            fetchLiveClanInfo(guild, regionCode, quiet = true)
+            publishOverlaySnapshot()
         }
     }
 
     fun createTeamOnBackend(count: Int = _uiState.value.squadAccountCount) {
         val state = _uiState.value
         if (!requireConnected("POST /api/create_team")) return
-        val guild = state.guildUid.ifBlank { "3101807266" }
-        val safeCount = count.coerceIn(1, 4)
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            bridge.createTeam(state.serverUrl, state.selectedRegion.code, guild, safeCount)
-                .onSuccess { msg ->
-                    appendLog("[OK] /api/create_team -> $msg", LogStyle.SUCCESS_GREEN, true)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { err ->
-                    appendLog("[ERR] /api/create_team: ${err.message}", LogStyle.ERROR_ROSE, true)
-                }
-            _uiState.update { it.copy(isBusy = false) }
-        }
-    }
-
-    fun addExistingAccountOnBackend(uid: String, password: String) {
-        if (!requireConnected("POST /api/account/add")) return
-        val cleanUid = uid.trim()
-        val cleanPw = password.trim()
-        if (cleanUid.isEmpty() || cleanPw.isEmpty()) {
-            appendLog("[ERR] UID and Password are required for /api/account/add.", LogStyle.ERROR_ROSE)
+        val guild = state.guildUid.ifBlank {
+            appendLog("[ERR] Enter Guild UID first.", LogStyle.ERROR_ROSE, true)
             return
         }
         viewModelScope.launch {
-            bridge.addAccount(_uiState.value.serverUrl, cleanUid, cleanPw)
-                .onSuccess {
-                    appendLog("[OK] POST /api/account/add queued UID $cleanUid.", LogStyle.SUCCESS_GREEN, true)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { appendLog("[ERR] /api/account/add: ${it.message}", LogStyle.ERROR_ROSE, true) }
+            preferences.saveSquadAccountCount(count.coerceIn(1, 4))
+            launchFinalCreationFlow(guild)
         }
     }
 
-    fun pauseAccountOnBackend(uid: String) {
-        if (!requireConnected("POST /api/account/pause")) return
-        viewModelScope.launch {
-            bridge.pauseAccount(_uiState.value.serverUrl, uid)
-                .onSuccess { paused ->
-                    appendLog("[OK] Account $uid is_paused=$paused", LogStyle.INFO_CYAN)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { appendLog("[ERR] /api/account/pause: ${it.message}", LogStyle.ERROR_ROSE) }
-        }
-    }
-
-    fun refreshAccountOnBackend(uid: String) {
-        if (!requireConnected("POST /api/account/refresh")) return
-        viewModelScope.launch {
-            bridge.refreshAccount(_uiState.value.serverUrl, uid)
-                .onSuccess { appendLog("[OK] Profile refresh queued for $uid.", LogStyle.INFO_CYAN) }
-                .onFailure { appendLog("[ERR] /api/account/refresh: ${it.message}", LogStyle.ERROR_ROSE) }
-        }
-    }
-
-    fun restartAccountOnBackend(uid: String) {
-        if (!requireConnected("POST /api/account/restart")) return
-        viewModelScope.launch {
-            bridge.restartAccount(_uiState.value.serverUrl, uid)
-                .onSuccess { msg ->
-                    appendLog("[OK] $msg", LogStyle.SUCCESS_GREEN)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { appendLog("[ERR] /api/account/restart: ${it.message}", LogStyle.ERROR_ROSE) }
-        }
-    }
-
-    fun deleteAccountOnBackend(uid: String, authUid: String = "") {
-        if (!requireConnected("POST /api/account/delete")) return
-        viewModelScope.launch {
-            bridge.deleteAccount(_uiState.value.serverUrl, uid, authUid)
-                .onSuccess {
-                    appendLog("[OK] Deleted account $uid from backend.", LogStyle.WARNING_AMBER)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { appendLog("[ERR] /api/account/delete: ${it.message}", LogStyle.ERROR_ROSE) }
-        }
-    }
-
-    fun deleteTeamOnBackend(groupOrClanId: String) {
-        if (!requireConnected("POST /api/team/delete")) return
-        viewModelScope.launch {
-            bridge.deleteTeam(_uiState.value.serverUrl, groupOrClanId)
-                .onSuccess {
-                    appendLog("[OK] Deleted team $groupOrClanId.", LogStyle.WARNING_AMBER)
-                    refreshBackendData(quiet = true)
-                }
-                .onFailure { appendLog("[ERR] /api/team/delete: ${it.message}", LogStyle.ERROR_ROSE) }
-        }
-    }
-
-    fun fetchLiveClanInfo(clanId: String, region: String = _uiState.value.selectedRegion.code) {
-        if (!requireConnected("GET /api/clan/info")) return
+    fun fetchLiveClanInfo(
+        clanId: String,
+        region: String = _uiState.value.selectedRegion.code,
+        quiet: Boolean = false
+    ) {
+        if (_uiState.value.serverConnectionState !is ServerConnectionState.Connected) return
         val clean = clanId.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
             bridge.fetchClanInfo(_uiState.value.serverUrl, clean, region)
                 .onSuccess { clan ->
-                    _uiState.update { it.copy(liveClanInfo = clan, isBusy = false) }
-                    appendLog("[CLAN] ${clan.clanName} (${clan.clanId}) | Glory=${clan.totalGlory} | Members=${clan.memberCount}/${clan.capacity}", LogStyle.SUCCESS_GREEN, true)
+                    _uiState.update { it.copy(liveClanInfo = clan) }
+                    if (!quiet) {
+                        appendLog("[GLORY] ${clan.clanName} | Total=${clan.totalGlory} | Gained=+${clan.totalGained}", LogStyle.SUCCESS_GREEN, true)
+                    }
+                    publishOverlaySnapshot()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isBusy = false) }
-                    appendLog("[ERR] /api/clan/info: ${err.message}", LogStyle.ERROR_ROSE, true)
+                    if (!quiet) appendLog("[ERR] /api/clan/info: ${err.message}", LogStyle.ERROR_ROSE, true)
                 }
         }
     }
 
-    // Auth & User Credit APIs
+    // Auth & Credits backed by Firebase RTDB + Python Backend when connected
     fun authRegister(username: String, password: String) {
-        if (!requireConnected("POST /api/auth/register")) return
         viewModelScope.launch {
-            bridge.authRegister(_uiState.value.serverUrl, username, password)
-                .onSuccess { appendLog("[AUTH] Registered user '$username'. Now sign in.", LogStyle.SUCCESS_GREEN, true) }
+            firebase.registerUser(username, password)
+                .onSuccess {
+                    appendLog("[FIREBASE AUTH] Registered '$username'. Now login.", LogStyle.SUCCESS_GREEN, true)
+                }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE, true) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.authRegister(_uiState.value.serverUrl, username, password)
+            }
         }
     }
 
     fun authLogin(username: String, password: String) {
-        if (!requireConnected("POST /api/auth/login")) return
         viewModelScope.launch {
-            bridge.authLogin(_uiState.value.serverUrl, username, password)
-                .onSuccess {
-                    appendLog("[AUTH] Logged in as '$username' (session cookie saved).", LogStyle.SUCCESS_GREEN, true)
-                    refreshAuthMe()
-                    loadUserHistory()
+            firebase.loginUser(username, password)
+                .onSuccess { session ->
+                    _uiState.update { it.copy(authSession = session, userHistory = session.guilds) }
+                    appendLog("[FIREBASE AUTH] Logged in as '${session.username}' (${session.credits} credits).", LogStyle.SUCCESS_GREEN, true)
                 }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE, true) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.authLogin(_uiState.value.serverUrl, username, password).onSuccess {
+                    bridge.authMe(_uiState.value.serverUrl).onSuccess { pyMe ->
+                        if (pyMe.isLoggedIn) {
+                            _uiState.update { cur ->
+                                cur.copy(
+                                    authSession = cur.authSession.copy(
+                                        isLoggedIn = true,
+                                        username = pyMe.username.ifBlank { cur.authSession.username },
+                                        credits = maxOf(cur.authSession.credits, pyMe.credits)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    loadUserHistory()
+                }
+            }
         }
     }
 
     fun authLogout() {
         val url = _uiState.value.serverUrl
         viewModelScope.launch {
-            bridge.authLogout(url)
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.authLogout(url)
+            }
             _uiState.update { it.copy(authSession = AuthSessionState(), userHistory = emptyList(), squadCredentials = emptyList()) }
             appendLog("[AUTH] Logged out.", LogStyle.MUTED)
         }
     }
 
     fun refreshAuthMe() {
-        if (_uiState.value.serverConnectionState !is ServerConnectionState.Connected) return
+        val username = _uiState.value.authSession.username
         viewModelScope.launch {
-            bridge.authMe(_uiState.value.serverUrl)
-                .onSuccess { me -> _uiState.update { it.copy(authSession = me) } }
+            if (username.isNotBlank()) {
+                firebase.fetchUserSession(username).onSuccess { fbSession ->
+                    if (fbSession.isLoggedIn) {
+                        _uiState.update { it.copy(authSession = fbSession, userHistory = fbSession.guilds) }
+                    }
+                }
+            }
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.authMe(_uiState.value.serverUrl).onSuccess { me ->
+                    if (me.isLoggedIn) _uiState.update { it.copy(authSession = me) }
+                }
+            }
         }
     }
 
     fun redeemCoupon(code: String) {
-        if (!requireConnected("POST /api/user/redeem")) return
+        val username = _uiState.value.authSession.username
+        if (username.isBlank()) {
+            appendLog("[ERR] Login first before redeeming coupon.", LogStyle.ERROR_ROSE)
+            return
+        }
         viewModelScope.launch {
-            bridge.userRedeemCoupon(_uiState.value.serverUrl, code)
+            firebase.redeemCoupon(username, code)
                 .onSuccess { (added, balance) ->
-                    appendLog("[OK] Redeemed +$added credits. Balance=$balance.", LogStyle.SUCCESS_GREEN, true)
-                    refreshAuthMe()
+                    _uiState.update { it.copy(authSession = it.authSession.copy(credits = balance)) }
+                    appendLog("[FIREBASE] Redeemed +$added credits. Balance=$balance.", LogStyle.SUCCESS_GREEN, true)
                 }
-                .onFailure { appendLog("[ERR] /api/user/redeem: ${it.message}", LogStyle.ERROR_ROSE) }
+                .onFailure { appendLog("[ERR] Redeem failed: ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.userRedeemCoupon(_uiState.value.serverUrl, code)
+            }
         }
     }
 
@@ -497,11 +655,16 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun changePassword(oldPw: String, newPw: String) {
-        if (!requireConnected("POST /api/user/change_password")) return
+        val username = _uiState.value.authSession.username
+        if (username.isBlank()) return
         viewModelScope.launch {
-            bridge.userChangePassword(_uiState.value.serverUrl, oldPw, newPw)
-                .onSuccess { appendLog("[AUTH] Password updated.", LogStyle.SUCCESS_GREEN) }
+            firebase.changePassword(username, oldPw, newPw)
+                .onSuccess { appendLog("[FIREBASE AUTH] Password updated.", LogStyle.SUCCESS_GREEN) }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.userChangePassword(_uiState.value.serverUrl, oldPw, newPw)
+            }
         }
     }
 
@@ -522,78 +685,118 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Admin APIs
-    fun adminLogin(password: String) {
-        if (!requireConnected("POST /api/admin/login")) return
+    // Fixed Admin Panel (Username = SAIFUL7X, Password = SAIFUL) backed by Firebase RTDB
+    fun adminLogin(username: String, password: String) {
+        if (!firebase.verifyFixedAdminCredentials(username, password)) {
+            appendLog("[ADMIN ERR] Invalid admin username or password.", LogStyle.ERROR_ROSE, true)
+            return
+        }
         viewModelScope.launch {
-            bridge.adminLogin(_uiState.value.serverUrl, password)
-                .onSuccess {
-                    _uiState.update { it.copy(adminLoggedIn = true) }
-                    appendLog("[ADMIN] Admin session authenticated.", LogStyle.SUCCESS_GREEN, true)
-                    refreshAdminPanel()
-                }
-                .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE, true) }
+            _uiState.update { it.copy(adminLoggedIn = true) }
+            appendLog("[ADMIN] Authenticated as ${FirebaseRealtimeClient.FIXED_ADMIN_USERNAME}.", LogStyle.SUCCESS_GREEN, true)
+            refreshAdminPanel()
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.adminLogin(_uiState.value.serverUrl, password)
+            }
         }
     }
 
     fun refreshAdminPanel() {
-        val url = _uiState.value.serverUrl
-        if (_uiState.value.serverConnectionState !is ServerConnectionState.Connected) return
+        if (!_uiState.value.adminLoggedIn) return
         viewModelScope.launch {
-            bridge.adminStats(url).onSuccess { s -> _uiState.update { it.copy(adminStats = s, adminLoggedIn = true) } }
-            bridge.adminCoupons(url).onSuccess { c -> _uiState.update { it.copy(adminCoupons = c) } }
-            bridge.adminUsers(url).onSuccess { u -> _uiState.update { it.copy(adminUsers = u) } }
-            bridge.adminNotices(url).onSuccess { n -> _uiState.update { it.copy(adminNotices = n) } }
-            bridge.adminHistory(url).onSuccess { h -> _uiState.update { it.copy(adminHistory = h) } }
+            val stats = _uiState.value.bridgeStats
+            firebase.fetchAdminStats(stats?.totalGlory ?: 0, stats?.totalMatches ?: 0)
+                .onSuccess { s -> _uiState.update { it.copy(adminStats = s) } }
+            firebase.adminListCoupons()
+                .onSuccess { c -> _uiState.update { it.copy(adminCoupons = c) } }
+            firebase.adminListUsers()
+                .onSuccess { u -> _uiState.update { it.copy(adminUsers = u) } }
+            firebase.fetchNotices()
+                .onSuccess { n -> _uiState.update { it.copy(adminNotices = n, notices = n) } }
+            firebase.fetchAdminHistory()
+                .onSuccess { h -> _uiState.update { it.copy(adminHistory = h) } }
         }
     }
 
     fun adminCreateCoupon(credits: Int) {
-        if (!requireConnected("POST /api/admin/coupon/create")) return
+        if (!_uiState.value.adminLoggedIn) return
         viewModelScope.launch {
-            bridge.adminCreateCoupon(_uiState.value.serverUrl, credits)
+            firebase.adminCreateCoupon(credits)
                 .onSuccess { code ->
-                    appendLog("[ADMIN] Created coupon: $code ($credits credits)", LogStyle.SUCCESS_GREEN, true)
+                    appendLog("[ADMIN] Created coupon $code ($credits cr) in Firebase.", LogStyle.SUCCESS_GREEN, true)
                     refreshAdminPanel()
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.adminCreateCoupon(_uiState.value.serverUrl, credits)
+            }
         }
     }
 
     fun adminAddCredits(username: String, amount: Int) {
-        if (!requireConnected("POST /api/admin/credits/add")) return
+        if (!_uiState.value.adminLoggedIn) return
         viewModelScope.launch {
-            bridge.adminAddCredits(_uiState.value.serverUrl, username, amount)
+            firebase.adminAddCredits(username, amount)
                 .onSuccess { bal ->
-                    appendLog("[ADMIN] $username balance -> $bal", LogStyle.SUCCESS_GREEN)
+                    appendLog("[ADMIN] $username balance -> $bal in Firebase.", LogStyle.SUCCESS_GREEN)
                     refreshAdminPanel()
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.adminAddCredits(_uiState.value.serverUrl, username, amount)
+            }
         }
     }
 
     fun adminCreateNotice(title: String, msg: String) {
-        if (!requireConnected("POST /api/admin/notice/create")) return
+        if (!_uiState.value.adminLoggedIn) return
         viewModelScope.launch {
-            bridge.adminCreateNotice(_uiState.value.serverUrl, title, msg)
+            firebase.adminCreateNotice(title, msg)
                 .onSuccess {
-                    appendLog("[ADMIN] Notice published.", LogStyle.SUCCESS_GREEN)
+                    appendLog("[ADMIN] Notice published to Firebase.", LogStyle.SUCCESS_GREEN)
                     refreshAdminPanel()
-                    refreshBackendData(quiet = true)
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.adminCreateNotice(_uiState.value.serverUrl, title, msg)
+            }
+        }
+    }
+
+    fun adminSaveSharedBackendApi(rawUrl: String) {
+        if (!_uiState.value.adminLoggedIn) return
+        val normalized = bridge.normalizeAndValidateUrl(rawUrl).getOrElse { err ->
+            _uiState.update { it.copy(adminApiMessage = "Invalid URL: ${err.message}") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminApiMessage = "Saving to Firebase RTDB...") }
+            firebase.saveSharedBackendConfig(normalized, FirebaseRealtimeClient.FIXED_ADMIN_USERNAME)
+                .onSuccess { saved ->
+                    _uiState.update { it.copy(adminApiMessage = "Saved ($saved) — connecting...") }
+                    appendLog("[ADMIN] Shared API updated in Firebase: $saved", LogStyle.SUCCESS_GREEN, true)
+                    connectToBackend(saved, startPollingIfUp = true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(adminApiMessage = "Firebase save error: ${err.message}") }
+                }
         }
     }
 
     fun adminDismissNotice(id: String) {
-        if (!requireConnected("POST /api/admin/notice/dismiss")) return
+        if (!_uiState.value.adminLoggedIn) return
         viewModelScope.launch {
-            bridge.adminDismissNotice(_uiState.value.serverUrl, id)
-                .onSuccess {
-                    refreshAdminPanel()
-                    refreshBackendData(quiet = true)
-                }
+            firebase.adminDismissNotice(id)
+                .onSuccess { refreshAdminPanel() }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
+
+            if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                bridge.adminDismissNotice(_uiState.value.serverUrl, id)
+            }
         }
     }
 
@@ -602,16 +805,34 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             bridge.fetchStats(url)
                 .onSuccess { stats ->
+                    val prog = stats.progressState
+                    val pct = if (prog.creating) {
+                        ConsoleFormatters.computeCreationPercent(prog.done, prog.total)
+                    } else {
+                        _uiState.value.creationPercent
+                    }
                     _uiState.update { cur ->
                         cur.copy(
                             bridgeStats = stats,
                             elapsedSeconds = stats.uptimeSec,
-                            liveClanInfo = stats.clans.firstOrNull() ?: cur.liveClanInfo
+                            liveClanInfo = stats.clans.firstOrNull() ?: cur.liveClanInfo,
+                            creationPercent = pct,
+                            creationDoneCount = if (prog.creating) prog.done else cur.creationDoneCount,
+                            creationTotalCount = if (prog.creating) prog.total else cur.creationTotalCount,
+                            creationStageText = if (prog.creating) prog.stageText else cur.creationStageText
+                        )
+                    }
+                    publishOverlaySnapshot()
+                    launch {
+                        firebase.pushLiveTelemetry(
+                            region = _uiState.value.selectedRegion.code,
+                            guildUid = _uiState.value.guildUid,
+                            stats = stats
                         )
                     }
                     if (!quiet) {
                         appendLog(
-                            "[STATS] Online=${stats.totalOnline}/${stats.totalAccounts} | Matches=${stats.totalMatches} | Glory=${stats.totalGlory} | EXP/hr=${stats.expPerHour}",
+                            "[STATS] Online=${stats.totalOnline}/${stats.totalAccounts} | Matches=${stats.totalMatches} | Glory=${stats.totalGlory}",
                             LogStyle.INFO_CYAN,
                             true
                         )
@@ -621,12 +842,14 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                     if (!quiet) appendLog("[ERR] /api/stats: ${err.message}", LogStyle.ERROR_ROSE)
                 }
 
-            bridge.fetchTeams(url).onSuccess { teams -> _uiState.update { it.copy(liveTeams = teams) } }
-            bridge.fetchNotices(url).onSuccess { notices -> _uiState.update { it.copy(notices = notices) } }
-            bridge.fetchProgress(url).onSuccess { prog ->
+            bridge.fetchTeams(url).onSuccess { teams ->
+                _uiState.update { it.copy(liveTeams = teams) }
+                publishOverlaySnapshot()
+            }
+            bridge.fetchNotices(url).onSuccess { pyNotices ->
                 _uiState.update { cur ->
-                    val stats = cur.bridgeStats ?: return@update cur
-                    cur.copy(bridgeStats = stats.copy(creating = prog.creating, progressState = prog))
+                    val merged = (cur.notices + pyNotices).distinctBy { it.id }
+                    cur.copy(notices = merged)
                 }
             }
         }
@@ -645,28 +868,24 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         appendLog("> $input", LogStyle.PROMPT_BLUE)
 
         when {
-            lower == "help" || lower == "?" -> appendHelpCommands()
-            lower == "clear" || lower == "cls" -> clearConsole()
-            lower == "ping" -> connectToBackend(state.serverUrl, startPollingIfUp = true)
-            lower == "stats" -> refreshBackendData(quiet = false)
-            lower == "teams" -> {
-                if (state.liveTeams.isEmpty()) appendLog("[*] No teams loaded from /api/teams.", LogStyle.MUTED)
-                else state.liveTeams.forEach { t ->
-                    appendLog("  Team ${t.groupId} (${t.clanName}) | Alive ${t.aliveBots}/${t.bots.size} | Matches ${t.matchesPlayed} | Glory ${t.groupGlory}", LogStyle.INFO_CYAN)
+            state.setupStage == SetupStage.AWAITING_BOT_COUNT -> {
+                val n = lower.toIntOrNull()
+                if (n != null && n in 1..4) selectBotCountStep(n)
+                else appendLog("[ERR] Choose 1, 2, 3, or 4 bots.", LogStyle.ERROR_ROSE)
+            }
+            state.setupStage == SetupStage.AWAITING_REJOIN -> {
+                when (lower) {
+                    "1", "on", "yes", "y", "true" -> selectRejoinStep(true)
+                    "2", "off", "no", "n", "false" -> selectRejoinStep(false)
+                    else -> appendLog("[ERR] Enter 1 (Rejoin ON) or 2 (Rejoin OFF).", LogStyle.ERROR_ROSE)
                 }
             }
-            lower == "status" -> appendLogs(
-                ConsoleFormatters.sessionSummaryBox(
-                    nextId = { lineIdGenerator.getAndIncrement() },
-                    connectionState = state.serverConnectionState,
-                    region = state.selectedRegion,
-                    guildUid = state.guildUid,
-                    stats = state.bridgeStats
-                )
-            )
+            state.setupStage == SetupStage.AWAITING_GUILD_UID -> setGuildUid(input)
             lower == "start" -> startEngine()
             lower == "stop" || lower == "pauseall" -> stopEngine()
             lower == "restart" -> restartEngine()
+            lower == "ping" -> connectToBackend(state.serverUrl, startPollingIfUp = true)
+            lower == "stats" -> refreshBackendData(quiet = false)
             lower == "region bd" -> selectRegion(Region.BANGLADESH)
             lower == "region ind" -> selectRegion(Region.INDIA)
             lower.startsWith("clan ") -> fetchLiveClanInfo(lower.removePrefix("clan ").trim())
@@ -674,85 +893,13 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 val n = lower.removePrefix("create ").trim().toIntOrNull() ?: 4
                 createTeamOnBackend(n)
             }
-            lower.startsWith("add ") -> {
-                val parts = input.split(" ").filter { it.isNotBlank() }
-                if (parts.size >= 3) addExistingAccountOnBackend(parts[1], parts[2])
-                else appendLog("[ERR] Usage: add <uid> <password>", LogStyle.ERROR_ROSE)
-            }
-            lower.startsWith("pause ") -> pauseAccountOnBackend(input.substring(6).trim())
-            lower.startsWith("restart ") -> restartAccountOnBackend(input.substring(8).trim())
-            lower.startsWith("delete ") -> deleteAccountOnBackend(input.substring(7).trim())
-            lower.startsWith("delteam ") -> deleteTeamOnBackend(input.substring(8).trim())
-            lower.startsWith("msg ") -> lookupMessageIds(lower.removePrefix("msg ").trim())
-            lower.startsWith("crc7 ") -> computeCrc7Hex(lower.removePrefix("crc7 ").trim())
-            state.setupStage == SetupStage.AWAITING_REGION -> {
-                when (lower) {
-                    "1", "bd" -> selectRegion(Region.BANGLADESH)
-                    "2", "ind" -> selectRegion(Region.INDIA)
-                    else -> appendLog("[ERR] Enter 1 (BD) or 2 (IND).", LogStyle.ERROR_ROSE)
-                }
-            }
-            state.setupStage == SetupStage.AWAITING_GUILD_UID -> setGuildUid(input)
-            else -> appendLog("[?] Unknown command '$input'. Type 'help' for real backend commands.", LogStyle.MUTED)
+            else -> appendLog("[?] Use START or command: ping | stats | clan <uid> | stop", LogStyle.MUTED)
         }
-    }
-
-    private fun lookupMessageIds(query: String) {
-        val entries = _uiState.value.messageIdEntries
-        val idNum = query.toIntOrNull()
-        val matches = if (idNum != null) entries.filter { it.id == idNum }
-        else entries.filter { it.name.contains(query, ignoreCase = true) }.take(8)
-        if (matches.isEmpty()) appendLog("[*] No RUDP ID match for '$query'.", LogStyle.MUTED)
-        else matches.forEach { appendLog("  RUDP #${it.id} -> ${it.name}", LogStyle.SUCCESS_GREEN) }
-    }
-
-    private fun computeCrc7Hex(hexStr: String) {
-        val clean = hexStr.replace(" ", "")
-        if (clean.isEmpty() || clean.length % 2 != 0 || !clean.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) {
-            appendLog("[ERR] Usage: crc7 <even hex>, e.g. crc7 010203", LogStyle.ERROR_ROSE)
-            return
-        }
-        val bytes = clean.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val crc = ProtocolCodec.crc7(bytes)
-        appendLog("[CRC7] 0x$clean -> 0x%02X ($crc)".format(crc), LogStyle.SUCCESS_GREEN, true)
-    }
-
-    private fun appendHelpCommands() {
-        appendLogs(
-            listOf(
-                newLog("[*] Saiful Glory Pro Backend Commands:", LogStyle.INFO_CYAN, true),
-                newLog("  ping | stats | teams | status  — Query live Python server", LogStyle.PLAIN),
-                newLog("  create <1-4> | clan <uid>      — POST /api/create_team & /api/clan/info", LogStyle.PLAIN),
-                newLog("  add <uid> <pw> | delete <uid>  — POST /api/account/add & delete", LogStyle.PLAIN),
-                newLog("  pause <uid> | pauseall         — POST /api/account/pause & pause_all", LogStyle.PLAIN),
-                newLog("  restart <uid> | delteam <id>   — POST /api/account/restart & /api/team/delete", LogStyle.PLAIN),
-                newLog("  msg <id|name> | crc7 <hex>     — Local RUDP ID & CRC-7 lookup", LogStyle.PLAIN)
-            )
-        )
-    }
-
-    fun exportConsoleText(): String {
-        val liveServerLines = _uiState.value.bridgeStats?.logs.orEmpty().map { "[${it.timeLabel}] ${it.message}" }
-        val clientLines = _uiState.value.logs.map { it.text }
-        return (clientLines + liveServerLines).joinToString("\n")
-    }
-
-    fun getCompatibilityDiagnostics(): List<DiagnosticItem> {
-        val s = _uiState.value
-        return ConsoleFormatters.buildDiagnostics(
-            connectionState = s.serverConnectionState,
-            messageIdCount = s.messageIdEntries.size,
-            deviceCount = s.deviceProfiles.size
-        )
     }
 
     private fun requireConnected(endpointLabel: String): Boolean {
         if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) return true
-        appendLog(
-            "[OFFLINE] Cannot call $endpointLabel — Python backend is not connected.",
-            LogStyle.ERROR_ROSE,
-            true
-        )
+        appendLog("[OFFLINE] Connect Python backend (:20000) before $endpointLabel.", LogStyle.ERROR_ROSE, true)
         return false
     }
 
@@ -761,8 +908,23 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         pollingJob = viewModelScope.launch {
             while (isActive) {
                 delay(2500L)
-                if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
+                pollTick++
+                val s = _uiState.value
+                if (pollTick % 4 == 0) {
+                    val sharedUrl = firebase.fetchSharedBackendUrl().getOrNull()
+                    if (!sharedUrl.isNullOrBlank()) {
+                        val normalized = bridge.normalizeAndValidateUrl(sharedUrl).getOrDefault(sharedUrl)
+                        if (normalized != s.serverUrl) {
+                            connectToBackend(normalized, startPollingIfUp = true)
+                            continue
+                        }
+                    }
+                }
+                if (s.serverConnectionState is ServerConnectionState.Connected) {
                     refreshBackendData(quiet = true)
+                    if (pollTick % 2 == 0 && s.guildUid.length in 5..12) {
+                        fetchLiveClanInfo(s.guildUid, s.selectedRegion.code, quiet = true)
+                    }
                 }
             }
         }
@@ -773,12 +935,49 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         pollingJob = null
     }
 
+    private fun publishOverlaySnapshot() {
+        val s = _uiState.value
+        val connected = s.serverConnectionState is ServerConnectionState.Connected
+        val liveGlory = maxOf(
+            s.bridgeStats?.totalGlory ?: 0,
+            s.liveClanInfo?.totalGlory ?: 0,
+            s.liveTeams.sumOf { it.groupGlory }
+        )
+        val stageText = when (s.setupStage) {
+            SetupStage.AWAITING_BOT_COUNT -> "Select Bots (1-4)"
+            SetupStage.AWAITING_REJOIN -> "Select Rejoin (1=ON / 2=OFF)"
+            SetupStage.AWAITING_GUILD_UID -> "Enter Guild UID"
+            SetupStage.CREATING_BOTS -> "Creating Bots ${s.creationDoneCount}/${s.creationTotalCount} (${s.creationPercent}%)"
+            else -> ""
+        }
+        val pct: Int? = if (s.setupStage == SetupStage.CREATING_BOTS || s.bridgeStats?.creating == true) {
+            s.creationPercent
+        } else {
+            null
+        }
+        OverlayStateBridge.publishSnapshot(
+            OverlaySnapshot(
+                isConnected = connected,
+                isRunning = s.engineStatus == EngineStatus.RUNNING,
+                regionCode = s.selectedRegion.code,
+                guildUid = s.guildUid,
+                totalGlory = liveGlory,
+                onlineBots = s.bridgeStats?.totalOnline ?: 0,
+                totalBots = s.bridgeStats?.totalAccounts ?: 0,
+                totalMatches = s.bridgeStats?.totalMatches ?: 0,
+                creationPercent = pct,
+                statusText = if (connected) "Live" else "Offline",
+                stagePrompt = stageText
+            )
+        )
+    }
+
     private fun appendLog(text: String, style: LogStyle, showAccentBar: Boolean = false) {
         appendLogs(listOf(newLog(text, style, showAccentBar)))
     }
 
     private fun appendLogs(newLines: List<ConsoleLogLine>) {
-        _uiState.update { it.copy(logs = (it.logs + newLines).takeLast(250)) }
+        _uiState.update { it.copy(logs = (it.logs + newLines).takeLast(120)) }
     }
 
     private fun newLog(text: String, style: LogStyle, showAccentBar: Boolean = false): ConsoleLogLine =
@@ -787,5 +986,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         pollingJob?.cancel()
+        creationProgressJob?.cancel()
+        OverlayStateBridge.onToggleStartStop = null
+        OverlayStateBridge.onCommandSubmitted = null
     }
 }

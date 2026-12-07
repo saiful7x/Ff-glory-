@@ -87,7 +87,12 @@ class ServerBridgeClient {
         if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Server URL is empty"))
         val candidate = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
         val parsed = candidate.toHttpUrlOrNull() ?: return Result.failure(IllegalArgumentException("Invalid URL: $rawUrl"))
-        return Result.success(parsed.toString().trimEnd('/'))
+        val safeUrl = if (parsed.host == "0.0.0.0") {
+            parsed.newBuilder().host("127.0.0.1").build()
+        } else {
+            parsed
+        }
+        return Result.success(safeUrl.toString().trimEnd('/'))
     }
 
     // 1. GET /api/ping
@@ -146,11 +151,18 @@ class ServerBridgeClient {
     suspend fun clearServerLogs(rawUrl: String): Result<Boolean> = postJsonOk(rawUrl, "/api/logs/clear", JSONObject())
 
     // 6. POST /api/create_team
-    suspend fun createTeam(rawUrl: String, region: String, clanId: String, count: Int): Result<String> =
+    suspend fun createTeam(
+        rawUrl: String,
+        region: String,
+        clanId: String,
+        count: Int,
+        rejoin: Boolean = true
+    ): Result<String> =
         postJson(rawUrl, "/api/create_team", JSONObject().apply {
             put("region", region)
             put("clan_id", clanId)
             put("count", count)
+            put("rejoin", rejoin)
         }) { raw ->
             val o = JSONObject(raw)
             if (!o.optBoolean("ok", false)) error(o.optString("error", "Create team failed"))

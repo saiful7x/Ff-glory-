@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,21 +30,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.BridgeStatsSnapshot
+import com.example.domain.model.ClanSnapshot
+import com.example.domain.model.FirebaseSyncState
 import com.example.domain.model.LiveTeamGroup
 import com.example.domain.model.Region
 import com.example.domain.model.ServerConnectionState
+import com.example.domain.model.SetupStage
 import com.example.ui.theme.SaifulTheme
 import java.util.Locale
 
 @Composable
 fun LiveDashboardBox(
     connectionState: ServerConnectionState,
+    firebaseSyncState: FirebaseSyncState,
     selectedRegion: Region,
     guildUid: String,
+    rejoinEnabled: Boolean,
+    setupStage: SetupStage,
+    creationPercent: Int,
+    creationDoneCount: Int,
+    creationTotalCount: Int,
+    creationStageText: String,
     bridgeStats: BridgeStatsSnapshot?,
     liveTeams: List<LiveTeamGroup>,
-    onShowLogsClick: () -> Unit,
-    onOpenBackendSetup: () -> Unit,
+    liveClanInfo: ClanSnapshot?,
+    onSelectRegion: (Region) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = SaifulTheme.palette
@@ -55,35 +65,124 @@ fun LiveDashboardBox(
             ?: bridgeStats?.accounts?.firstOrNull()?.clanId?.takeIf { it.isNotBlank() }
             ?: "Not Set"
     }
+    val realTimeGlory = maxOf(
+        bridgeStats?.totalGlory ?: 0,
+        liveClanInfo?.totalGlory ?: 0,
+        liveTeams.sumOf { it.groupGlory }
+    )
+    val gloryGained = maxOf(
+        liveClanInfo?.totalGained ?: 0,
+        liveTeams.sumOf { it.groupGloryGained }
+    )
+
+    val prog = bridgeStats?.progressState
+    val isCreating = setupStage == SetupStage.CREATING_BOTS || (prog != null && prog.creating)
+    val displayDone = if (prog != null && prog.creating) prog.done else creationDoneCount
+    val displayTotal = (if (prog != null && prog.creating && prog.total > 0) prog.total else creationTotalCount).coerceAtLeast(1)
+    val displayPercent = creationPercent.coerceIn(0, 100)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Real-Time Bot Creation Loading Card (25% per bot -> 100%)
+        if (isCreating) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.panelSurface)
+                    .border(1.4.dp, palette.neonGreen.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+                    .testTag("bot_creation_loading_card"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CREATING BOTS ($displayDone / $displayTotal)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.neonCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$displayPercent%",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.neonGreen,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("bot_creation_percent_text")
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { displayPercent / 100f },
+                    color = palette.neonGreen,
+                    trackColor = palette.elevatedWell,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+                Text(
+                    text = creationStageText.ifBlank { prog?.stageText ?: "Launching bots..." },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.neonAmber
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(palette.obsidianBg.copy(alpha = 0.72f))
+                .background(palette.obsidianBg.copy(alpha = 0.78f))
                 .border(1.2.dp, palette.neonCyan.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                 .testTag("vip_engine_dashboard_box")
         ) {
-            // Section 1: Header
+            // Section 1: Summary Header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(
-                    text = "SAIFUL BR GLORY • VIP ENGINE",
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
-                    color = palette.neonCyan,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SAIFUL BR GLORY • SUMMARY",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                        color = palette.neonCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Region.entries.forEach { region ->
+                            val selected = region == selectedRegion
+                            val accent = if (region == Region.BANGLADESH) palette.neonGreen else palette.neonPurple
+                            Text(
+                                text = region.code,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) accent else palette.textMuted,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) accent.copy(alpha = 0.16f) else palette.elevatedWell)
+                                    .border(1.dp, if (selected) accent else palette.borderSubtle, RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button) { onSelectRegion(region) }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag("summary_region_${region.code.lowercase()}")
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     LabelVal("Region", selectedRegion.code, palette.neonCyanSoft)
                     Text("|", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
                     LabelVal("Up", uptimeLabel, palette.textPrimary)
@@ -95,31 +194,67 @@ fun LiveDashboardBox(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                LabelVal("Guild ", resolvedGuild, palette.neonAmber)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LabelVal("Guild", resolvedGuild, palette.neonAmber)
+                    LabelVal("Rejoin", if (rejoinEnabled) "ON" else "OFF", if (rejoinEnabled) palette.neonGreen else palette.neonRose)
+                }
             }
 
             BoxDivider()
 
-            // Section 2: LIVE SUMMARY
+            // Section 2: REAL-TIME GLORY & LIVE SUMMARY
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "LIVE SUMMARY",
+                    text = "REAL-TIME GLORY & SUMMARY",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.neonAmber,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.neonGreen.copy(alpha = 0.08f))
+                        .border(1.dp, palette.neonGreen.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = liveClanInfo?.clanName?.takeIf { it.isNotBlank() } ?: "Real-Time Guild Glory",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                        Text(
+                            text = "$realTimeGlory Glory",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.neonGreen,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("realtime_glory_value")
+                        )
+                    }
+                    Text(
+                        text = if (gloryGained > 0) "+$gloryGained Gained" else if (isConnected) "Live" else "Offline",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (gloryGained > 0) palette.neonAmber else palette.neonCyanSoft,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 if (!isConnected || bridgeStats == null) {
                     Text(
-                        text = "  Backend Offline — Tap Connect (:20000) to stream live stats",
+                        text = "  Server Offline — Waiting for active server",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.neonRose,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenBackendSetup)
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 } else {
                     SummaryMetricRow(
@@ -140,11 +275,6 @@ fun LiveDashboardBox(
                     SummaryMetricRow(
                         label = "Match Complete ",
                         value = "${bridgeStats.totalMatches} (Active: ${bridgeStats.totalActiveMatches})",
-                        valueColor = palette.neonGreen
-                    )
-                    SummaryMetricRow(
-                        label = "Total Glory    ",
-                        value = "${bridgeStats.totalGlory}",
                         valueColor = palette.neonGreen
                     )
                     SummaryMetricRow(
@@ -171,22 +301,9 @@ fun LiveDashboardBox(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                val prog = bridgeStats?.progressState
-                if (prog != null && prog.creating) {
-                    Text(
-                        text = "  [CREATING] Step ${prog.step} • ${prog.done}/${prog.total}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.neonCyan
-                    )
-                    Text(
-                        text = "  Now: ${prog.stageText}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.neonAmber
-                    )
-                }
                 if (liveTeams.isEmpty()) {
                     Text(
-                        text = if (isConnected) "  No active squads yet (tap Backend Setup -> Create Team)" else "  Waiting for backend connection...",
+                        text = if (isConnected) "  Tap START below to configure Bots -> Rejoin -> Guild" else "  Waiting for backend connection...",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted
                     )
@@ -205,13 +322,8 @@ fun LiveDashboardBox(
                             LabelVal("On", "${team.aliveBots}/${team.bots.size}", palette.neonGreen)
                             LabelVal("Act", "${team.activeMatches}", palette.neonCyanSoft)
                             LabelVal("Mat", "${team.matchesPlayed}", palette.neonAmber)
-                            LabelVal("Glory", "+${team.groupGloryGained}", palette.neonGreen)
+                            LabelVal("Glory", "${team.groupGlory} (+${team.groupGloryGained})", palette.neonGreen)
                         }
-                        Text(
-                            text = "  Now: ${team.clanName.ifBlank { "Clan ${team.clanId}" }} (${team.region})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.neonAmber
-                        )
                     }
                 }
             }
@@ -235,7 +347,7 @@ fun LiveDashboardBox(
                 val bots = bridgeStats?.accounts.orEmpty()
                 if (bots.isEmpty()) {
                     Text(
-                        text = if (isConnected) "  No bots loaded on server" else "  Offline — no live bots",
+                        text = if (isConnected) "  No bots running yet" else "  Offline — no live bots",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted
                     )
@@ -254,11 +366,7 @@ fun LiveDashboardBox(
                                 .padding(start = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${idx + 1}. ",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textMuted
-                            )
+                            Text("${idx + 1}. ", style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
                             Text(
                                 text = bot.uid,
                                 style = MaterialTheme.typography.bodySmall,
@@ -288,19 +396,27 @@ fun LiveDashboardBox(
 
             BoxDivider()
 
-            // Section 5: Footer Sync & Logs Toggle
+            // Section 5: Real Server & Firebase Sync Status Footer (No logs toggle)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onShowLogsClick)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag("dashboard_logs_toggle"),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                LabelVal("Live Sync", if (isConnected) "2.5s" else "Paused", palette.neonGreen)
-                Text("|", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
-                LabelVal("Logs", "Hidden (Tap to View)", palette.neonCyanSoft)
+                LabelVal("Live Sync", if (isConnected) "Active" else "Offline", if (isConnected) palette.neonGreen else palette.neonRose)
+                val fbLabel = when (firebaseSyncState) {
+                    is FirebaseSyncState.Connected -> "Firebase: Online"
+                    FirebaseSyncState.Syncing -> "Firebase: Syncing"
+                    is FirebaseSyncState.Error -> "Firebase: Retry"
+                    FirebaseSyncState.Idle -> "Firebase: Ready"
+                }
+                val fbColor = when (firebaseSyncState) {
+                    is FirebaseSyncState.Connected -> palette.neonCyan
+                    is FirebaseSyncState.Error -> palette.neonRose
+                    else -> palette.textSecondary
+                }
+                Text(text = fbLabel, style = MaterialTheme.typography.labelSmall, color = fbColor, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -318,17 +434,8 @@ private fun BoxDivider() {
 private fun LabelVal(label: String, value: String, valueColor: Color) {
     val palette = SaifulTheme.palette
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "$label: ",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = valueColor,
-            fontWeight = FontWeight.Bold
-        )
+        Text(text = "$label: ", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        Text(text = value, style = MaterialTheme.typography.bodySmall, color = valueColor, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -339,17 +446,8 @@ private fun SummaryMetricRow(label: String, value: String, valueColor: Color) {
         modifier = Modifier.fillMaxWidth().padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "$label: ",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = valueColor,
-            fontWeight = FontWeight.Bold
-        )
+        Text(text = "$label: ", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        Text(text = value, style = MaterialTheme.typography.bodySmall, color = valueColor, fontWeight = FontWeight.Bold)
     }
 }
 

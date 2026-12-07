@@ -1,13 +1,18 @@
 package com.example
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,10 +25,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,14 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.overlay.FloatingOverlayService
 import com.example.ui.components.AuthAdminSheet
-import com.example.ui.components.BackendSetupSheet
 import com.example.ui.components.ControlDeck
 import com.example.ui.components.LiveConsoleCard
-import com.example.ui.components.ProjectModulesSheet
 import com.example.ui.components.SplashOverlay
 import com.example.ui.components.TopHeaderBar
 import com.example.ui.theme.ObsidianBg
@@ -77,6 +86,64 @@ fun SaifulGloryProScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showAuthAdminSheet by remember { mutableStateOf(false) }
+
+    val startFloatingOverlay: () -> Unit = {
+        val intent = Intent(context, FloatingOverlayService::class.java)
+        ContextCompat.startForegroundService(context, intent)
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("Floating SGP bubble enabled on display overlay")
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startFloatingOverlay()
+        } else {
+            // Foreground overlay can still run on Android even if notification is suppressed, start service cleanly
+            startFloatingOverlay()
+        }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                startFloatingOverlay()
+            }
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Display over other apps permission required for floating button")
+            }
+        }
+    }
+
+    val toggleFloatingOverlay: () -> Unit = {
+        if (state.overlayActive) {
+            context.stopService(Intent(context, FloatingOverlayService::class.java))
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Floating overlay disabled")
+            }
+        } else if (!Settings.canDrawOverlays(context)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            overlayPermissionLauncher.launch(intent)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startFloatingOverlay()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -121,38 +188,34 @@ fun SaifulGloryProScreen(
                     TopHeaderBar(
                         engineStatus = state.engineStatus,
                         formattedTimer = state.formattedTimer,
-                        onVipClick = { viewModel.openModulesSheet(tabIndex = 3) }
+                        onVipClick = { viewModel.setVipComingSoonVisible(true) }
                     )
 
                     LiveConsoleCard(
-                        logs = state.logs,
                         bridgeStats = state.bridgeStats,
                         liveTeams = state.liveTeams,
+                        liveClanInfo = state.liveClanInfo,
                         notices = state.notices,
-                        engineStatus = state.engineStatus,
                         setupStage = state.setupStage,
                         selectedRegion = state.selectedRegion,
                         guildUid = state.guildUid,
-                        messageIdCount = state.messageIdEntries.size,
+                        rejoinEnabled = state.rejoinEnabled,
+                        creationPercent = state.creationPercent,
+                        creationDoneCount = state.creationDoneCount,
+                        creationTotalCount = state.creationTotalCount,
+                        creationStageText = state.creationStageText,
+                        overlayActive = state.overlayActive,
                         serverConnectionState = state.serverConnectionState,
-                        onCopyLogs = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(
-                                ClipData.newPlainText("Saiful Glory Pro Console", viewModel.exportConsoleText())
-                            )
-                            coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Console logs copied to clipboard")
-                            }
-                        },
-                        onClearLogs = viewModel::clearConsole,
-                        onOpenBackendSetup = { viewModel.setBackendSetupSheetVisible(true) },
+                        firebaseSyncState = state.firebaseSyncState,
+                        onSelectBotCountStep = viewModel::selectBotCountStep,
+                        onSelectRejoinStep = viewModel::selectRejoinStep,
+                        onConfirmGuildStep = viewModel::setGuildUid,
+                        onSelectRegion = viewModel::selectRegion,
+                        onToggleOverlay = toggleFloatingOverlay,
                         onOpenAuthAdmin = {
                             viewModel.refreshAuthMe()
                             showAuthAdminSheet = true
                         },
-                        onOpenModulesTab = { tab -> viewModel.openModulesSheet(tab) },
-                        onQuickRegionSelect = viewModel::selectRegion,
-                        onQuickCreateTeam = { viewModel.createTeamOnBackend(state.squadAccountCount) },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -178,62 +241,35 @@ fun SaifulGloryProScreen(
             stepCount = state.initStepCount
         )
 
-        if (state.showBackendSetupSheet) {
-            BackendSetupSheet(
-                serverUrl = state.serverUrl,
-                connectionState = state.serverConnectionState,
-                selectedRegion = state.selectedRegion,
-                guildUid = state.guildUid,
-                squadAccountCount = state.squadAccountCount,
-                bridgeStats = state.bridgeStats,
-                isBusy = state.isBusy,
-                onDismiss = { viewModel.setBackendSetupSheetVisible(false) },
-                onConnectBackend = { url -> viewModel.connectToBackend(url, startPollingIfUp = true) },
-                onSelectRegion = viewModel::selectRegion,
-                onSaveGuildUid = viewModel::setGuildUid,
-                onSelectSquadCount = viewModel::setSquadAccountCount,
-                onCreateTeam = viewModel::createTeamOnBackend,
-                onAddExistingAccount = viewModel::addExistingAccountOnBackend
-            )
-        }
-
-        if (state.showModulesSheet) {
-            ProjectModulesSheet(
-                initialTab = state.modulesInitialTab,
-                connectionState = state.serverConnectionState,
-                selectedRegion = state.selectedRegion,
-                guildUid = state.guildUid,
-                bridgeStats = state.bridgeStats,
-                liveTeams = state.liveTeams,
-                liveClanInfo = state.liveClanInfo,
-                archiveGlorySnapshot = state.archiveGlorySnapshot,
-                archiveClanSnapshots = state.archiveClanSnapshots,
-                deviceProfiles = state.deviceProfiles,
-                messageIdEntries = state.messageIdEntries,
-                protobufSchemas = state.protobufSchemas,
-                diagnostics = viewModel.getCompatibilityDiagnostics(),
-                isBusy = state.isBusy,
-                onRefreshBackend = { viewModel.refreshBackendData(quiet = false) },
-                onPauseBot = viewModel::pauseAccountOnBackend,
-                onRefreshBot = viewModel::refreshAccountOnBackend,
-                onRestartBot = viewModel::restartAccountOnBackend,
-                onDeleteBot = viewModel::deleteAccountOnBackend,
-                onDeleteTeam = viewModel::deleteTeamOnBackend,
-                onFetchClanInfo = viewModel::fetchLiveClanInfo,
-                onCopyStartupCmd = { cmd ->
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Python Backend Startup", cmd))
-                    coroutineScope.launch {
-                        snackbarHostState.showSnackbar("Python startup command copied")
-                    }
+        if (state.showVipComingSoonDialog) {
+            AlertDialog(
+                onDismissRequest = { viewModel.setVipComingSoonVisible(false) },
+                containerColor = palette.panelSurface,
+                titleContentColor = palette.neonAmber,
+                textContentColor = palette.textPrimary,
+                title = {
+                    Text(
+                        text = "VIP • Coming Soon",
+                        fontWeight = FontWeight.Bold
+                    )
                 },
-                onDismiss = viewModel::closeModulesSheet
+                text = {
+                    Text("VIP features are coming soon in the next update.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.setVipComingSoonVisible(false) }) {
+                        Text("OK", color = palette.neonCyan, fontWeight = FontWeight.Bold)
+                    }
+                }
             )
         }
 
         if (showAuthAdminSheet) {
             AuthAdminSheet(
                 connectionState = state.serverConnectionState,
+                firebaseSyncState = state.firebaseSyncState,
+                serverUrl = state.serverUrl,
+                adminApiMessage = state.adminApiMessage,
                 selectedRegion = state.selectedRegion,
                 authSession = state.authSession,
                 userHistory = state.userHistory,
@@ -254,6 +290,7 @@ fun SaifulGloryProScreen(
                 onChangePassword = viewModel::changePassword,
                 onLoadSquadInfo = viewModel::loadSquadInfo,
                 onAdminLogin = viewModel::adminLogin,
+                onAdminSaveSharedApi = viewModel::adminSaveSharedBackendApi,
                 onRefreshAdmin = viewModel::refreshAdminPanel,
                 onAdminCreateCoupon = viewModel::adminCreateCoupon,
                 onAdminAddCredits = viewModel::adminAddCredits,

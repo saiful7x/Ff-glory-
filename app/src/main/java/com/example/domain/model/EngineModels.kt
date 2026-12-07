@@ -23,9 +23,11 @@ enum class EngineStatus {
 
 enum class SetupStage {
     IDLE,
-    AWAITING_LAUNCH_MODE,
     AWAITING_REGION,
+    AWAITING_BOT_COUNT,
+    AWAITING_REJOIN,
     AWAITING_GUILD_UID,
+    CREATING_BOTS,
     ACTIVE_SESSION
 }
 
@@ -43,6 +45,13 @@ sealed class ServerConnectionState {
         val endpoint: String,
         val reason: String
     ) : ServerConnectionState()
+}
+
+sealed class FirebaseSyncState {
+    data object Idle : FirebaseSyncState()
+    data object Syncing : FirebaseSyncState()
+    data class Connected(val databaseUrl: String, val note: String) : FirebaseSyncState()
+    data class Error(val reason: String) : FirebaseSyncState()
 }
 
 data class LiveBotAccount(

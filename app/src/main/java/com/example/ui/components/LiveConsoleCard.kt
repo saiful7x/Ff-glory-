@@ -1,14 +1,11 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,139 +14,83 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.BridgeStatsSnapshot
-import com.example.domain.model.ConsoleLogLine
-import com.example.domain.model.EngineStatus
+import com.example.domain.model.ClanSnapshot
+import com.example.domain.model.FirebaseSyncState
 import com.example.domain.model.LiveTeamGroup
-import com.example.domain.model.LogStyle
 import com.example.domain.model.NoticeItem
 import com.example.domain.model.Region
 import com.example.domain.model.ServerConnectionState
 import com.example.domain.model.SetupStage
 import com.example.ui.theme.SaifulTheme
-import kotlinx.coroutines.launch
 
 @Composable
 fun LiveConsoleCard(
-    logs: List<ConsoleLogLine>,
     bridgeStats: BridgeStatsSnapshot?,
     liveTeams: List<LiveTeamGroup>,
+    liveClanInfo: ClanSnapshot?,
     notices: List<NoticeItem>,
-    engineStatus: EngineStatus,
     setupStage: SetupStage,
     selectedRegion: Region,
     guildUid: String,
-    messageIdCount: Int,
+    rejoinEnabled: Boolean,
+    creationPercent: Int,
+    creationDoneCount: Int,
+    creationTotalCount: Int,
+    creationStageText: String,
+    overlayActive: Boolean,
     serverConnectionState: ServerConnectionState,
-    onCopyLogs: () -> Unit,
-    onClearLogs: () -> Unit,
-    onOpenBackendSetup: () -> Unit,
+    firebaseSyncState: FirebaseSyncState,
+    onSelectBotCountStep: (Int) -> Unit,
+    onSelectRejoinStep: (Boolean) -> Unit,
+    onConfirmGuildStep: (String) -> Unit,
+    onSelectRegion: (Region) -> Unit,
+    onToggleOverlay: () -> Unit,
     onOpenAuthAdmin: () -> Unit,
-    onOpenModulesTab: (Int) -> Unit,
-    onQuickRegionSelect: (Region) -> Unit,
-    onQuickCreateTeam: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = SaifulTheme.palette
-    val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-    // 0 = Summary (VIP Engine Box), 1 = All Logs, 2 = Server Logs, 3 = Client Logs
-    var streamMode by remember { mutableIntStateOf(1) }
-    var autoSwitchedOnConnect by remember { mutableStateOf(false) }
-
-    LaunchedEffect(serverConnectionState is ServerConnectionState.Connected, bridgeStats != null) {
-        if (serverConnectionState is ServerConnectionState.Connected && bridgeStats != null && !autoSwitchedOnConnect) {
-            streamMode = 0
-            autoSwitchedOnConnect = true
-        } else if (serverConnectionState !is ServerConnectionState.Connected) {
-            autoSwitchedOnConnect = false
-        }
-    }
-
-    LaunchedEffect(setupStage) {
-        if (setupStage == SetupStage.AWAITING_REGION || setupStage == SetupStage.AWAITING_GUILD_UID) {
-            streamMode = 1
-        }
-    }
-
-    val combinedLines: List<ConsoleLogLine> = remember(logs, bridgeStats, streamMode) {
-        val serverConverted = bridgeStats?.logs.orEmpty().mapIndexed { idx, entry ->
-            val style = when (entry.level.lowercase()) {
-                "error", "err" -> LogStyle.ERROR_ROSE
-                "warn", "warning" -> LogStyle.WARNING_AMBER
-                "ok", "success" -> LogStyle.SUCCESS_GREEN
-                "info" -> LogStyle.INFO_CYAN
-                else -> LogStyle.PLAIN
-            }
-            val prefix = if (entry.timeLabel.isNotBlank()) "[${entry.timeLabel}] " else ""
-            ConsoleLogLine(
-                id = 1_000_000L + idx,
-                text = "$prefix${entry.message}",
-                style = style,
-                showAccentBar = style == LogStyle.ERROR_ROSE || style == LogStyle.SUCCESS_GREEN
-            )
-        }
-        when (streamMode) {
-            2 -> if (serverConverted.isNotEmpty()) serverConverted else listOf(
-                ConsoleLogLine(999_001L, "[*] No server logs received yet from GET /api/stats.", LogStyle.MUTED)
-            )
-            3 -> logs
-            else -> logs + serverConverted
-        }
-    }
-
-    LaunchedEffect(combinedLines.size, streamMode) {
-        if (streamMode != 0 && combinedLines.isNotEmpty()) {
-            listState.animateScrollToItem(combinedLines.lastIndex)
-        }
-    }
 
     val statusBadgeText: String
     val statusBadgeColor: Color
@@ -195,7 +136,7 @@ fun LiveConsoleCard(
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Chrome Bar
+            // Minimal Clean Top Chrome Bar (No All/Server/Client, No Quick-Chips Strip)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -212,7 +153,7 @@ fun LiveConsoleCard(
                     TrafficDot(color = palette.neonGreen)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = stringResource(R.string.brand_console_title),
+                        text = "SUMMARY",
                         style = MaterialTheme.typography.labelLarge,
                         color = palette.textSecondary,
                         letterSpacing = 1.2.sp
@@ -226,12 +167,7 @@ fun LiveConsoleCard(
                             .clip(CircleShape)
                             .background(statusBadgeBg)
                             .border(1.dp, statusBadgeBorder, CircleShape)
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = stringResource(R.string.cd_server_settings),
-                                onClick = onOpenBackendSetup
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                             .testTag("mode_status_badge")
                     ) {
                         Icon(
@@ -240,7 +176,7 @@ fun LiveConsoleCard(
                             tint = statusBadgeColor,
                             modifier = Modifier.size(12.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = statusBadgeText,
                             style = MaterialTheme.typography.labelSmall,
@@ -251,142 +187,27 @@ fun LiveConsoleCard(
                     }
 
                     IconButton(
-                        onClick = onCopyLogs,
-                        modifier = Modifier.testTag("copy_logs_button")
+                        onClick = onToggleOverlay,
+                        modifier = Modifier.testTag("floating_overlay_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = stringResource(R.string.cd_copy_logs),
-                            tint = palette.neonCyanSoft,
-                            modifier = Modifier.size(19.dp)
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Toggle Floating Display Overlay",
+                            tint = if (overlayActive) palette.neonGreen else palette.neonCyanSoft,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
                     IconButton(
-                        onClick = onOpenBackendSetup,
-                        modifier = Modifier.testTag("backend_setup_button")
+                        onClick = onOpenAuthAdmin,
+                        modifier = Modifier.testTag("auth_admin_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SettingsEthernet,
-                            contentDescription = stringResource(R.string.cd_server_settings),
-                            tint = palette.neonCyan,
+                            imageVector = Icons.Rounded.AdminPanelSettings,
+                            contentDescription = "Auth and Admin Panel",
+                            tint = palette.neonMagenta,
                             modifier = Modifier.size(20.dp)
                         )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = palette.borderSubtle, thickness = 1.dp)
-
-            // Quick-Controls Strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.headerGlass.copy(alpha = 0.7f))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DashboardChip(
-                    icon = Icons.Rounded.Public,
-                    label = "Region: ${selectedRegion.code}",
-                    accent = palette.neonGreen,
-                    onClick = onOpenBackendSetup,
-                    tag = "chip_region"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.Groups,
-                    label = "Bots: ${bridgeStats?.totalOnline ?: 0}/${bridgeStats?.totalAccounts ?: 0}",
-                    accent = palette.neonPurple,
-                    onClick = { onOpenModulesTab(0) },
-                    tag = "chip_teams"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.AccountTree,
-                    label = if (guildUid.isBlank()) "Guild: None" else "Guild: $guildUid",
-                    accent = palette.neonCyan,
-                    onClick = onOpenBackendSetup,
-                    tag = "chip_guild"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.EmojiEvents,
-                    label = "Glory: ${bridgeStats?.totalGlory ?: 0}",
-                    accent = palette.neonAmber,
-                    onClick = { onOpenModulesTab(1) },
-                    tag = "chip_glory"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.AdminPanelSettings,
-                    label = "Auth / Admin",
-                    accent = palette.neonMagenta,
-                    onClick = onOpenAuthAdmin,
-                    tag = "chip_auth_admin"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.Code,
-                    label = "RUDP: $messageIdCount",
-                    accent = palette.neonCyanSoft,
-                    onClick = { onOpenModulesTab(2) },
-                    tag = "chip_protocol"
-                )
-                DashboardChip(
-                    icon = Icons.Rounded.DeleteSweep,
-                    label = "Clear",
-                    accent = palette.textSecondary,
-                    onClick = onClearLogs,
-                    tag = "chip_clear"
-                )
-            }
-
-            // Live Telemetry & Stream Mode Switcher (Dashboard / All / Server / Client)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.panelSurface.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val statsSummary = if (bridgeStats != null) {
-                    "Matches: ${bridgeStats.totalMatches} • Active: ${bridgeStats.totalActiveMatches} • ${bridgeStats.expPerHour} EXP/h"
-                } else {
-                    "Offline — connect Python (:20000)"
-                }
-                Text(
-                    text = statsSummary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (bridgeStats != null) palette.neonGreen else palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Summary", "All", "Server", "Client").forEachIndexed { idx, label ->
-                        val active = streamMode == idx
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) palette.neonCyan.copy(alpha = 0.18f) else palette.elevatedWell)
-                                .border(
-                                    1.dp,
-                                    if (active) palette.neonCyan else palette.borderSubtle,
-                                    RoundedCornerShape(6.dp)
-                                )
-                                .clickable(role = Role.Tab) { streamMode = idx }
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                                .testTag("stream_mode_$idx")
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) palette.neonCyan else palette.textMuted,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
                     }
                 }
             }
@@ -413,150 +234,250 @@ fun LiveConsoleCard(
                 }
             }
 
-            HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f), thickness = 1.dp)
+            HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.7f), thickness = 1.dp)
 
-            // Terminal / VIP Engine Summary Viewport
+            // Main Viewport: Step-by-Step Interactive Wizard OR Clean Summary Dashboard (No watermark image)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_saiful_emblem_1796567204048),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(220.dp)
-                        .align(Alignment.Center)
-                        .alpha(0.08f)
-                )
-
-                if (streamMode == 0) {
-                    LiveDashboardBox(
-                        connectionState = serverConnectionState,
-                        selectedRegion = selectedRegion,
-                        guildUid = guildUid,
-                        bridgeStats = bridgeStats,
-                        liveTeams = liveTeams,
-                        onShowLogsClick = { streamMode = 1 },
-                        onOpenBackendSetup = onOpenBackendSetup,
-                        modifier = Modifier.fillMaxSize().padding(bottom = 52.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("console_log_list"),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 10.dp,
-                            bottom = 64.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(
-                            items = combinedLines,
-                            key = { it.id }
-                        ) { line ->
-                            ConsoleLogRow(line = line)
-                        }
-                    }
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = engineStatus == EngineStatus.RUNNING &&
-                        (setupStage == SetupStage.AWAITING_REGION || setupStage == SetupStage.AWAITING_GUILD_UID),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 12.dp, end = 68.dp, bottom = 12.dp)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                    ) {
-                        when (setupStage) {
-                            SetupStage.AWAITING_REGION -> {
-                                QuickPromptPill(
-                                    text = "[1] Bangladesh (BD)",
-                                    color = palette.neonGreen,
-                                    onClick = { onQuickRegionSelect(Region.BANGLADESH) },
-                                    tag = "quick_region_bd"
-                                )
-                                QuickPromptPill(
-                                    text = "[2] India (IND)",
-                                    color = palette.neonPurple,
-                                    onClick = { onQuickRegionSelect(Region.INDIA) },
-                                    tag = "quick_region_ind"
-                                )
-                            }
-                            SetupStage.AWAITING_GUILD_UID -> {
-                                QuickPromptPill(
-                                    text = "Configure Guild / Create Team",
-                                    color = palette.neonCyan,
-                                    onClick = onOpenBackendSetup,
-                                    tag = "quick_enter_guild"
-                                )
-                                if (guildUid.isNotBlank()) {
-                                    QuickPromptPill(
-                                        text = "Use $guildUid & Create Team",
-                                        color = palette.neonGreen,
-                                        onClick = onQuickCreateTeam,
-                                        tag = "quick_create_team"
-                                    )
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(palette.panelSurface.copy(alpha = 0.92f))
-                        .border(1.2.dp, palette.borderSubtle, CircleShape)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = stringResource(R.string.cd_scroll_bottom),
-                            onClick = {
-                                if (streamMode == 0) {
-                                    streamMode = 1
-                                } else if (combinedLines.isNotEmpty()) {
-                                    coroutineScope.launch {
-                                        listState.animateScrollToItem(combinedLines.lastIndex)
-                                    }
-                                }
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "SGP",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = palette.textPrimary
+                when (setupStage) {
+                    SetupStage.AWAITING_BOT_COUNT -> {
+                        StepBotSelectView(
+                            selectedRegion = selectedRegion,
+                            onSelectBots = onSelectBotCountStep,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (serverConnectionState is ServerConnectionState.Connected) palette.neonGreen
-                                    else palette.neonRose
-                                )
+                    }
+                    SetupStage.AWAITING_REJOIN -> {
+                        StepRejoinSelectView(
+                            onSelectRejoin = onSelectRejoinStep,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    SetupStage.AWAITING_GUILD_UID -> {
+                        StepGuildInputView(
+                            initialGuildUid = guildUid,
+                            onConfirmGuild = onConfirmGuildStep,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        LiveDashboardBox(
+                            connectionState = serverConnectionState,
+                            firebaseSyncState = firebaseSyncState,
+                            selectedRegion = selectedRegion,
+                            guildUid = guildUid,
+                            rejoinEnabled = rejoinEnabled,
+                            setupStage = setupStage,
+                            creationPercent = creationPercent,
+                            creationDoneCount = creationDoneCount,
+                            creationTotalCount = creationTotalCount,
+                            creationStageText = creationStageText,
+                            bridgeStats = bridgeStats,
+                            liveTeams = liveTeams,
+                            liveClanInfo = liveClanInfo,
+                            onSelectRegion = onSelectRegion,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StepBotSelectView(
+    selectedRegion: Region,
+    onSelectBots: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = SaifulTheme.palette
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = palette.neonCyan)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "STEP 1 / 3 • SELECT BOT COUNT",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.neonCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = "Region: ${selectedRegion.displayName} — Select how many bots to create (25% progress per bot):",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(
+                1 to "1 Bot (25% / bot)",
+                2 to "2 Bots (Duo)",
+                3 to "3 Bots (Trio)",
+                4 to "4 Bots (Full Squad)"
+            ).forEach { (count, title) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.panelSurface)
+                        .border(1.3.dp, palette.neonCyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button) { onSelectBots(count) }
+                        .padding(horizontal = 16.dp)
+                        .testTag("step_bot_count_$count")
+                ) {
+                    Text(
+                        text = "[$count] $title",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.neonGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Select →",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.neonCyan
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepRejoinSelectView(
+    onSelectRejoin: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = SaifulTheme.palette
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Autorenew, contentDescription = null, tint = palette.neonAmber)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "STEP 2 / 3 • AUTO REJOIN MODE",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.neonAmber,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = "Choose whether bots should automatically rejoin matches:",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.neonGreen.copy(alpha = 0.12f))
+                .border(1.5.dp, palette.neonGreen, RoundedCornerShape(14.dp))
+                .clickable(role = Role.Button) { onSelectRejoin(true) }
+                .padding(horizontal = 16.dp)
+                .testTag("step_rejoin_on")
+        ) {
+            Text("[1] Rejoin ON", style = MaterialTheme.typography.titleSmall, color = palette.neonGreen, fontWeight = FontWeight.Bold)
+            Text("Auto Rejoin Enabled →", style = MaterialTheme.typography.labelSmall, color = palette.neonGreen)
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.neonRose.copy(alpha = 0.1f))
+                .border(1.5.dp, palette.neonRose, RoundedCornerShape(14.dp))
+                .clickable(role = Role.Button) { onSelectRejoin(false) }
+                .padding(horizontal = 16.dp)
+                .testTag("step_rejoin_off")
+        ) {
+            Text("[2] Rejoin OFF", style = MaterialTheme.typography.titleSmall, color = palette.neonRose, fontWeight = FontWeight.Bold)
+            Text("Single Run →", style = MaterialTheme.typography.labelSmall, color = palette.neonRose)
+        }
+    }
+}
+
+@Composable
+private fun StepGuildInputView(
+    initialGuildUid: String,
+    onConfirmGuild: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = SaifulTheme.palette
+    var guildText by remember(initialGuildUid) { mutableStateOf(initialGuildUid) }
+    val valid = guildText.length in 5..12 && guildText.all { it.isDigit() }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "STEP 3 / 3 • ENTER GUILD / CLAN UID",
+            style = MaterialTheme.typography.titleMedium,
+            color = palette.neonPurple,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Enter your numeric Guild UID (5–12 digits), then tap Create & Launch:",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary
+        )
+        OutlinedTextField(
+            value = guildText,
+            onValueChange = { v -> if (v.all { it.isDigit() } && v.length <= 12) guildText = v },
+            label = { Text("Guild UID") },
+            placeholder = { Text("e.g. 3108065184") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.neonCyan,
+                unfocusedBorderColor = palette.borderSubtle,
+                focusedLabelColor = palette.neonCyan,
+                focusedTextColor = palette.textPrimary,
+                unfocusedTextColor = palette.textPrimary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("step_guild_uid_input")
+        )
+        Button(
+            onClick = { onConfirmGuild(guildText) },
+            enabled = valid,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.neonGreen,
+                contentColor = palette.obsidianBg,
+                disabledContainerColor = palette.elevatedWell,
+                disabledContentColor = palette.textMuted
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("step_guild_confirm_button")
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Final & Create Bots", fontWeight = FontWeight.Bold)
         }
     }
 }

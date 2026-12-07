@@ -20,10 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ConfirmationNumber
-import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +61,7 @@ import com.example.domain.model.AdminStatsSnapshot
 import com.example.domain.model.AdminUserItem
 import com.example.domain.model.AuthGuildHistoryItem
 import com.example.domain.model.AuthSessionState
+import com.example.domain.model.FirebaseSyncState
 import com.example.domain.model.NoticeItem
 import com.example.domain.model.Region
 import com.example.domain.model.ServerConnectionState
@@ -69,6 +72,9 @@ import com.example.ui.theme.SaifulTheme
 @Composable
 fun AuthAdminSheet(
     connectionState: ServerConnectionState,
+    firebaseSyncState: FirebaseSyncState,
+    serverUrl: String,
+    adminApiMessage: String,
     selectedRegion: Region,
     authSession: AuthSessionState,
     userHistory: List<AuthGuildHistoryItem>,
@@ -88,7 +94,8 @@ fun AuthAdminSheet(
     onStartGuildWithCredits: (String, Int, String) -> Unit,
     onChangePassword: (String, String) -> Unit,
     onLoadSquadInfo: (String) -> Unit,
-    onAdminLogin: (String) -> Unit,
+    onAdminLogin: (String, String) -> Unit,
+    onAdminSaveSharedApi: (String) -> Unit,
     onRefreshAdmin: () -> Unit,
     onAdminCreateCoupon: (Int) -> Unit,
     onAdminAddCredits: (String, Int) -> Unit,
@@ -99,7 +106,7 @@ fun AuthAdminSheet(
     val palette = SaifulTheme.palette
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tab by remember { mutableIntStateOf(0) }
-    val isConnected = connectionState is ServerConnectionState.Connected
+    val isBackendConnected = connectionState is ServerConnectionState.Connected
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -114,14 +121,26 @@ fun AuthAdminSheet(
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = palette.neonMagenta)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("USER AUTH, CREDITS & ADMIN API", style = MaterialTheme.typography.titleMedium, color = palette.neonCyan)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = palette.neonMagenta)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ACCOUNT & ADMIN PANEL", style = MaterialTheme.typography.titleMedium, color = palette.neonCyan)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = palette.neonGreen, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    val fbLabel = if (firebaseSyncState is FirebaseSyncState.Error) "Firebase Retry" else "Firebase Sync"
+                    Text(fbLabel, style = MaterialTheme.typography.labelSmall, color = palette.neonGreen)
+                }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("User & Credits", "Admin Panel").forEachIndexed { idx, label ->
+                listOf("User Account", "Admin Panel").forEachIndexed { idx, label ->
                     val active = tab == idx
                     val accent = if (idx == 0) palette.neonCyan else palette.neonMagenta
                     Box(
@@ -140,18 +159,10 @@ fun AuthAdminSheet(
                 }
             }
 
-            if (!isConnected) {
-                Text(
-                    "Connect to your Python backend (:20000) first. All auth and admin calls require live HTTP session cookies from main.py.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.neonRose
-                )
-            }
-
             Box(modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 460.dp)) {
                 if (tab == 0) {
                     UserAuthTab(
-                        isConnected = isConnected,
+                        isBackendConnected = isBackendConnected,
                         selectedRegion = selectedRegion,
                         authSession = authSession,
                         userHistory = userHistory,
@@ -168,7 +179,9 @@ fun AuthAdminSheet(
                     )
                 } else {
                     AdminPanelTab(
-                        isConnected = isConnected,
+                        connectionState = connectionState,
+                        serverUrl = serverUrl,
+                        adminApiMessage = adminApiMessage,
                         adminLoggedIn = adminLoggedIn,
                         adminStats = adminStats,
                         adminCoupons = adminCoupons,
@@ -176,6 +189,7 @@ fun AuthAdminSheet(
                         adminNotices = adminNotices,
                         adminHistory = adminHistory,
                         onAdminLogin = onAdminLogin,
+                        onAdminSaveSharedApi = onAdminSaveSharedApi,
                         onRefreshAdmin = onRefreshAdmin,
                         onAdminCreateCoupon = onAdminCreateCoupon,
                         onAdminAddCredits = onAdminAddCredits,
@@ -190,7 +204,7 @@ fun AuthAdminSheet(
 
 @Composable
 private fun UserAuthTab(
-    isConnected: Boolean,
+    isBackendConnected: Boolean,
     selectedRegion: Region,
     authSession: AuthSessionState,
     userHistory: List<AuthGuildHistoryItem>,
@@ -255,13 +269,13 @@ private fun UserAuthTab(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onLogin(username, password) },
-                    enabled = isConnected && username.isNotBlank() && password.isNotBlank(),
+                    enabled = username.isNotBlank() && password.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.neonCyan, contentColor = palette.obsidianBg),
                     modifier = Modifier.weight(1f).height(46.dp).testTag("auth_login_button")
                 ) { Text("Login", fontWeight = FontWeight.Bold) }
                 OutlinedButton(
                     onClick = { onRegister(username, password) },
-                    enabled = isConnected && username.isNotBlank() && password.isNotBlank(),
+                    enabled = username.isNotBlank() && password.isNotBlank(),
                     modifier = Modifier.weight(1f).height(46.dp).testTag("auth_register_button")
                 ) { Text("Register", color = palette.neonGreen, fontWeight = FontWeight.Bold) }
             }
@@ -286,7 +300,7 @@ private fun UserAuthTab(
                 }
                 Row {
                     OutlinedButton(onClick = onRefreshMe, modifier = Modifier.height(36.dp)) { Text("Sync", color = palette.neonCyan) }
-                    IconButton(onClick = onLogout) { Icon(Icons.Rounded.Logout, contentDescription = "Logout", tint = palette.neonRose) }
+                    IconButton(onClick = onLogout) { Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Logout", tint = palette.neonRose) }
                 }
             }
 
@@ -301,14 +315,14 @@ private fun UserAuthTab(
                 )
                 Button(
                     onClick = { onRedeemCoupon(couponCode) },
-                    enabled = isConnected && couponCode.isNotBlank(),
+                    enabled = couponCode.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.neonAmber, contentColor = palette.obsidianBg),
                     modifier = Modifier.height(50.dp)
                 ) { Text("Redeem", fontWeight = FontWeight.Bold) }
             }
 
             HorizontalDivider(color = palette.borderSubtle)
-            Text("Start Guild with Credits (/api/user/start_guild)", style = MaterialTheme.typography.labelLarge, color = palette.neonGreen)
+            Text("Start Guild with Credits", style = MaterialTheme.typography.labelLarge, color = palette.neonGreen)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = guildId,
@@ -332,13 +346,13 @@ private fun UserAuthTab(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onStartGuildWithCredits(guildId, (botCount.toIntOrNull() ?: 4).coerceIn(1, 4), selectedRegion.code) },
-                    enabled = isConnected && guildId.isNotBlank(),
+                    enabled = isBackendConnected && guildId.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.neonGreen, contentColor = palette.obsidianBg),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) { Text("Launch (${selectedRegion.code})", fontWeight = FontWeight.Bold) }
                 OutlinedButton(
                     onClick = { onLoadSquadInfo(guildId) },
-                    enabled = isConnected && guildId.isNotBlank(),
+                    enabled = isBackendConnected && guildId.isNotBlank(),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) { Text("Squad Creds", color = palette.neonCyan) }
             }
@@ -381,23 +395,26 @@ private fun UserAuthTab(
             }
             OutlinedButton(
                 onClick = { onChangePassword(oldPw, newPw) },
-                enabled = isConnected && oldPw.isNotBlank() && newPw.length >= 4,
+                enabled = oldPw.isNotBlank() && newPw.length >= 4,
                 modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) { Text("Change Password (/api/user/change_password)", color = palette.neonPurple) }
+            ) { Text("Change Password", color = palette.neonPurple) }
         }
     }
 }
 
 @Composable
 private fun AdminPanelTab(
-    isConnected: Boolean,
+    connectionState: ServerConnectionState,
+    serverUrl: String,
+    adminApiMessage: String,
     adminLoggedIn: Boolean,
     adminStats: AdminStatsSnapshot?,
     adminCoupons: List<AdminCouponItem>,
     adminUsers: List<AdminUserItem>,
     adminNotices: List<NoticeItem>,
     adminHistory: List<AdminHistoryRow>,
-    onAdminLogin: (String) -> Unit,
+    onAdminLogin: (String, String) -> Unit,
+    onAdminSaveSharedApi: (String) -> Unit,
     onRefreshAdmin: () -> Unit,
     onAdminCreateCoupon: (Int) -> Unit,
     onAdminAddCredits: (String, Int) -> Unit,
@@ -405,7 +422,9 @@ private fun AdminPanelTab(
     onAdminDismissNotice: (String) -> Unit
 ) {
     val palette = SaifulTheme.palette
+    var adminUsername by remember { mutableStateOf("") }
     var adminPass by remember { mutableStateOf("") }
+    var apiUrlInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     var couponCredits by remember { mutableStateOf("10") }
     var targetUser by remember { mutableStateOf("") }
     var creditAmount by remember { mutableStateOf("10") }
@@ -417,22 +436,103 @@ private fun AdminPanelTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (!adminLoggedIn) {
+            Text(
+                text = "Firebase Admin Authentication",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.neonMagenta,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedTextField(
+                value = adminUsername,
+                onValueChange = { adminUsername = it.trim() },
+                label = { Text("Admin Username") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.neonMagenta,
+                    unfocusedBorderColor = palette.borderSubtle,
+                    focusedTextColor = palette.textPrimary,
+                    unfocusedTextColor = palette.textPrimary
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("admin_username_input")
+            )
             OutlinedTextField(
                 value = adminPass,
                 onValueChange = { adminPass = it },
-                label = { Text("Admin Password (/api/admin/login)") },
+                label = { Text("Admin Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = palette.neonMagenta, unfocusedBorderColor = palette.borderSubtle, focusedTextColor = palette.textPrimary, unfocusedTextColor = palette.textPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.neonMagenta,
+                    unfocusedBorderColor = palette.borderSubtle,
+                    focusedTextColor = palette.textPrimary,
+                    unfocusedTextColor = palette.textPrimary
+                ),
                 modifier = Modifier.fillMaxWidth().testTag("admin_password_input")
             )
             Button(
-                onClick = { onAdminLogin(adminPass) },
-                enabled = isConnected && adminPass.isNotBlank(),
+                onClick = { onAdminLogin(adminUsername, adminPass) },
+                enabled = adminUsername.isNotBlank() && adminPass.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.neonMagenta, contentColor = palette.obsidianBg),
                 modifier = Modifier.fillMaxWidth().height(46.dp).testTag("admin_login_button")
-            ) { Text("Authenticate Admin", fontWeight = FontWeight.Bold) }
+            ) { Text("Login Admin Panel", fontWeight = FontWeight.Bold) }
         } else {
+            // Shared Server API Config (Synced via Firebase RTDB for All Users)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.terminalWell)
+                    .border(1.dp, palette.neonCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = palette.neonCyan, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Shared Bot API (All Users)", style = MaterialTheme.typography.labelLarge, color = palette.neonCyan, fontWeight = FontWeight.Bold)
+                    }
+                    val statusColor = if (connectionState is ServerConnectionState.Connected) palette.neonGreen else palette.neonRose
+                    val statusLabel = if (connectionState is ServerConnectionState.Connected) "ONLINE" else "OFFLINE"
+                    Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedTextField(
+                    value = apiUrlInput,
+                    onValueChange = { apiUrlInput = it },
+                    label = { Text("Server API URL") },
+                    placeholder = { Text("http://127.0.0.1:20000") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.neonCyan,
+                        unfocusedBorderColor = palette.borderSubtle,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_shared_api_input")
+                )
+
+                Button(
+                    onClick = { onAdminSaveSharedApi(apiUrlInput) },
+                    enabled = apiUrlInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.neonCyan, contentColor = palette.obsidianBg),
+                    modifier = Modifier.fillMaxWidth().height(44.dp).testTag("admin_save_shared_api_button")
+                ) {
+                    Text("Save API to Firebase & Connect All Users", fontWeight = FontWeight.Bold)
+                }
+
+                if (adminApiMessage.isNotBlank()) {
+                    Text(adminApiMessage, style = MaterialTheme.typography.labelSmall, color = palette.neonAmber)
+                }
+            }
+
+            HorizontalDivider(color = palette.borderSubtle)
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Users: ${adminStats?.totalUsers ?: 0} • Credits: ${adminStats?.totalCredits ?: 0} • Coupons: ${adminStats?.totalCoupons ?: 0}",
@@ -454,7 +554,6 @@ private fun AdminPanelTab(
                 )
                 Button(
                     onClick = { onAdminCreateCoupon(couponCredits.toIntOrNull() ?: 10) },
-                    enabled = isConnected,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.neonAmber, contentColor = palette.obsidianBg),
                     modifier = Modifier.height(50.dp)
                 ) {
@@ -490,9 +589,9 @@ private fun AdminPanelTab(
             }
             OutlinedButton(
                 onClick = { onAdminAddCredits(targetUser, creditAmount.toIntOrNull() ?: 0) },
-                enabled = isConnected && targetUser.isNotBlank(),
+                enabled = targetUser.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) { Text("Add Credits (/api/admin/credits/add)", color = palette.neonCyan) }
+            ) { Text("Add Credits (Firebase)", color = palette.neonCyan) }
 
             adminUsers.take(5).forEach { u ->
                 Text("  ${u.username}: ${u.credits} credits (${u.guildCount} guilds)", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
@@ -517,7 +616,7 @@ private fun AdminPanelTab(
             )
             Button(
                 onClick = { onAdminCreateNotice(noticeTitle, noticeMessage) },
-                enabled = isConnected && noticeMessage.isNotBlank(),
+                enabled = noticeMessage.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.neonMagenta, contentColor = palette.obsidianBg),
                 modifier = Modifier.fillMaxWidth().height(44.dp)
             ) { Text("Publish Notice", fontWeight = FontWeight.Bold) }

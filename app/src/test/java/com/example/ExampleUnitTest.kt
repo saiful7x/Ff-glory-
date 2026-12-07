@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.local.PersistedConfig
+import com.example.data.remote.FirebaseRealtimeClient
 import com.example.data.remote.ServerBridgeClient
 import com.example.domain.model.EngineStatus
 import com.example.domain.model.Region
@@ -10,6 +11,7 @@ import com.example.ui.viewmodel.ConsoleFormatters
 import com.example.ui.viewmodel.ConsoleUiState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,18 +27,23 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `console timer formats mm ss cleanly and defaults to real backend url`() {
+    fun `console timer formats mm ss cleanly and defaults to 127_0_0_1 backend url`() {
         val state = ConsoleUiState(engineStatus = EngineStatus.RUNNING, elapsedSeconds = 89)
         assertEquals("01:29", state.formattedTimer)
+        assertEquals("http://127.0.0.1:20000", PersistedConfig.DEFAULT_BACKEND_URL)
         assertEquals(PersistedConfig.DEFAULT_BACKEND_URL, state.serverUrl)
         assertEquals(ServerConnectionState.NotConfigured, state.serverConnectionState)
     }
 
     @Test
-    fun `server bridge validates and normalizes urls`() {
+    fun `server bridge validates urls and rewrites 0_0_0_0 to 127_0_0_1`() {
         val client = ServerBridgeClient()
         assertTrue(client.normalizeAndValidateUrl("").isFailure)
         assertTrue(client.normalizeAndValidateUrl("   ").isFailure)
+        assertEquals(
+            "http://127.0.0.1:20000",
+            client.normalizeAndValidateUrl("http://0.0.0.0:20000").getOrThrow()
+        )
         assertEquals(
             "http://192.168.1.50:20000",
             client.normalizeAndValidateUrl("192.168.1.50:20000/").getOrThrow()
@@ -45,6 +52,24 @@ class ExampleUnitTest {
             "https://api.example.com",
             client.normalizeAndValidateUrl("https://api.example.com/").getOrThrow()
         )
+    }
+
+    @Test
+    fun `creation percent calculates 25 percent per bot for 4 bots`() {
+        assertEquals(0, ConsoleFormatters.computeCreationPercent(0, 4))
+        assertEquals(25, ConsoleFormatters.computeCreationPercent(1, 4))
+        assertEquals(50, ConsoleFormatters.computeCreationPercent(2, 4))
+        assertEquals(75, ConsoleFormatters.computeCreationPercent(3, 4))
+        assertEquals(100, ConsoleFormatters.computeCreationPercent(4, 4))
+    }
+
+    @Test
+    fun `fixed admin credentials match SAIFUL7X and SAIFUL strictly`() {
+        val fb = FirebaseRealtimeClient()
+        assertTrue(fb.verifyFixedAdminCredentials("SAIFUL7X", "SAIFUL"))
+        assertFalse(fb.verifyFixedAdminCredentials("saiful7x", "SAIFUL"))
+        assertFalse(fb.verifyFixedAdminCredentials("SAIFUL7X", "WRONG"))
+        assertFalse(fb.verifyFixedAdminCredentials("ADMIN", "SAIFUL"))
     }
 
     @Test
@@ -80,19 +105,5 @@ class ExampleUnitTest {
         val sample = byteArrayOf(0x01, 0x02, 0x03)
         val crc = ProtocolCodec.crc7(sample)
         assertEquals(34, crc)
-    }
-
-    @Test
-    fun `diagnostics accurately report 35 endpoints and python host requirements`() {
-        assertEquals(5, ProtocolCodec.bundledSchemas.size)
-        val items = ConsoleFormatters.buildDiagnostics(
-            connectionState = ServerConnectionState.NotConfigured,
-            messageIdCount = 1883,
-            deviceCount = 5
-        )
-        assertEquals(6, items.size)
-        assertTrue(items.any { it.title.contains("35 Python AIOHTTP") && it.isSupportedNatively })
-        assertTrue(items.any { it.title.contains("Missing HTTP Server Start") && !it.isSupportedNatively })
-        assertTrue(items.any { it.title.contains("br_engine.py") && !it.isSupportedNatively })
     }
 }
