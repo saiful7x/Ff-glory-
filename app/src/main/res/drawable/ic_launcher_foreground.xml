@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_saiful_emblem_1796567204048"
+        android:drawable="@drawable/ic_ff_ops_logo"
         android:gravity="center" />
 </layer-list>

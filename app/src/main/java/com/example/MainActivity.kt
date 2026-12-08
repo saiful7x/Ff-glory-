@@ -187,11 +187,13 @@ fun SaifulGloryProScreen(
                 ) {
                     TopHeaderBar(
                         engineStatus = state.engineStatus,
+                        serverConnectionState = state.serverConnectionState,
                         formattedTimer = state.formattedTimer,
                         onVipClick = { viewModel.setVipComingSoonVisible(true) }
                     )
 
                     LiveConsoleCard(
+                        logs = state.logs,
                         bridgeStats = state.bridgeStats,
                         liveTeams = state.liveTeams,
                         liveClanInfo = state.liveClanInfo,
@@ -206,11 +208,6 @@ fun SaifulGloryProScreen(
                         creationStageText = state.creationStageText,
                         overlayActive = state.overlayActive,
                         serverConnectionState = state.serverConnectionState,
-                        firebaseSyncState = state.firebaseSyncState,
-                        onSelectBotCountStep = viewModel::selectBotCountStep,
-                        onSelectRejoinStep = viewModel::selectRejoinStep,
-                        onConfirmGuildStep = viewModel::setGuildUid,
-                        onSelectRegion = viewModel::selectRegion,
                         onToggleOverlay = toggleFloatingOverlay,
                         onOpenAuthAdmin = {
                             viewModel.refreshAuthMe()

@@ -140,9 +140,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private fun initializeApp() {
         viewModelScope.launch {
             val steps = listOf(
-                "Initializing Summary Engine" to 35,
-                "Connecting Firebase RTDB (account-636da)" to 70,
-                "Probing Python Backend (:20000)" to 100
+                "Initializing Console Terminal" to 35,
+                "Connecting Firebase RTDB" to 70,
+                "Syncing Shared Server API" to 100
             )
             val snapshot = preferences.getSnapshot()
 
@@ -161,8 +161,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     showSplash = false,
                     logs = listOf(
-                        newLog("SAIFUL GLORY PRO Summary Ready.", LogStyle.INFO_CYAN, true),
-                        newLog("Tap START to configure Bots -> Rejoin -> Guild ID.", LogStyle.MUTED)
+                        newLog("Terminal Ready — Tap START.", LogStyle.INFO_CYAN)
                     )
                 )
             }
@@ -234,7 +233,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                             engineStatus = EngineStatus.RUNNING
                         )
                     }
-                    appendLog("[ONLINE] ${res.normalizedUrl} (${res.latencyMs}ms)", LogStyle.SUCCESS_GREEN, true)
                     publishOverlaySnapshot()
                     refreshBackendData(quiet = true)
                     if (startPollingIfUp) startLivePolling()
@@ -249,7 +247,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                             liveTeams = emptyList()
                         )
                     }
-                    appendLog("[OFFLINE] ${res.normalizedUrl}: ${res.errorMessage}", LogStyle.ERROR_ROSE, true)
                     publishOverlaySnapshot()
                 }
             }
@@ -258,6 +255,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun startEngine() {
         val state = _uiState.value
+        appendLog("[*] Starting...", LogStyle.INFO_CYAN, true)
         if (state.serverConnectionState !is ServerConnectionState.Connected) {
             viewModelScope.launch {
                 val sharedUrl = firebase.fetchSharedBackendUrl().getOrNull()
@@ -280,11 +278,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                                 version = res.version
                             ),
                             engineStatus = EngineStatus.RUNNING,
-                            setupStage = SetupStage.AWAITING_BOT_COUNT
+                            setupStage = SetupStage.AWAITING_REGION
                         )
                     }
                     startLivePolling()
-                    appendLogs(ConsoleFormatters.botCountPromptBox { lineIdGenerator.getAndIncrement() })
+                    appendLog("[*] Ready.", LogStyle.SUCCESS_GREEN, true)
+                    appendLogs(ConsoleFormatters.regionPromptBox { lineIdGenerator.getAndIncrement() })
                     publishOverlaySnapshot()
                 } else {
                     _uiState.update {
@@ -292,7 +291,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                         val endpoint = (res as? ServerProbeResult.Failure)?.normalizedUrl ?: targetUrl
                         it.copy(serverConnectionState = ServerConnectionState.Unreachable(endpoint, reason))
                     }
-                    appendLog("[OFFLINE] Server unreachable right now. Admin can update API in Admin Panel.", LogStyle.ERROR_ROSE, true)
+                    appendLog("[OFFLINE] Server unavailable. Ask Admin to check API.", LogStyle.ERROR_ROSE, true)
                     publishOverlaySnapshot()
                 }
             }
@@ -302,11 +301,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 engineStatus = EngineStatus.RUNNING,
-                setupStage = SetupStage.AWAITING_BOT_COUNT
+                setupStage = SetupStage.AWAITING_REGION
             )
         }
         startLivePolling()
-        appendLogs(ConsoleFormatters.botCountPromptBox { lineIdGenerator.getAndIncrement() })
+        appendLog("[*] Ready.", LogStyle.SUCCESS_GREEN, true)
+        appendLogs(ConsoleFormatters.regionPromptBox { lineIdGenerator.getAndIncrement() })
         publishOverlaySnapshot()
     }
 
@@ -350,24 +350,30 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun restartEngine() {
         val url = _uiState.value.serverUrl
-        appendLog("[*] Re-connecting backend at $url...", LogStyle.WARNING_AMBER, true)
+        appendLog("[*] Restarting & re-syncing server...", LogStyle.WARNING_AMBER, true)
+        _uiState.update { it.copy(setupStage = SetupStage.IDLE, creationPercent = 0) }
         connectToBackend(url, startPollingIfUp = true)
     }
 
+    // Step 1: Region -> advances to Step 2 (Bot Count)
     fun selectRegion(region: Region) {
         viewModelScope.launch {
             preferences.saveRegion(region)
-            appendLog("[OK] Region: ${region.displayName}", LogStyle.SUCCESS_GREEN)
+            appendLog("[OK] Region: ${region.displayName}", LogStyle.SUCCESS_GREEN, true)
+            if (_uiState.value.setupStage == SetupStage.AWAITING_REGION) {
+                _uiState.update { it.copy(setupStage = SetupStage.AWAITING_BOT_COUNT) }
+                appendLogs(ConsoleFormatters.botCountPromptBox { lineIdGenerator.getAndIncrement() })
+            }
             publishOverlaySnapshot()
         }
     }
 
-    // Step 1: Bot Select (1..4) -> advances to Step 2 (Rejoin)
+    // Step 2: Bot Count (1..4) -> advances to Step 3 (Rejoin)
     fun selectBotCountStep(count: Int) {
         val safe = count.coerceIn(1, 4)
         viewModelScope.launch {
             preferences.saveSquadAccountCount(safe)
-            appendLog("[1/3] Bots selected: $safe", LogStyle.SUCCESS_GREEN, true)
+            appendLog("[OK] Bots Selected: $safe", LogStyle.SUCCESS_GREEN, true)
             if (_uiState.value.setupStage == SetupStage.AWAITING_BOT_COUNT) {
                 _uiState.update { it.copy(setupStage = SetupStage.AWAITING_REJOIN) }
                 appendLogs(ConsoleFormatters.rejoinPromptBox { lineIdGenerator.getAndIncrement() })
@@ -376,11 +382,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Step 2: Rejoin (ON/OFF) -> advances to Step 3 (Guild UID)
+    // Step 3: Rejoin (ON/OFF) -> advances to Step 4 (Guild UID)
     fun selectRejoinStep(enabled: Boolean) {
         viewModelScope.launch {
             preferences.saveRejoinEnabled(enabled)
-            appendLog("[2/3] Auto Rejoin: ${if (enabled) "ON" else "OFF"}", LogStyle.SUCCESS_GREEN, true)
+            appendLog("[OK] Auto Rejoin: ${if (enabled) "ON" else "OFF"}", LogStyle.SUCCESS_GREEN, true)
             if (_uiState.value.setupStage == SetupStage.AWAITING_REJOIN) {
                 _uiState.update { it.copy(setupStage = SetupStage.AWAITING_GUILD_UID) }
                 appendLogs(ConsoleFormatters.guildPromptBox { lineIdGenerator.getAndIncrement() })
@@ -389,7 +395,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Step 3: Guild UID -> Final Summary + Live Bot Creation Loading (25%..100%)
+    // Step 4: Guild UID -> Final Summary + Live Bot Creation Loading (25%..100%)
     fun setGuildUid(rawUid: String) {
         val cleaned = rawUid.trim()
         if (cleaned.isEmpty() || !cleaned.all { it.isDigit() } || cleaned.length !in 5..12) {
@@ -398,7 +404,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             preferences.saveGuildUid(cleaned)
-            appendLog("[3/3] Guild UID: $cleaned", LogStyle.SUCCESS_GREEN, true)
+            appendLog("[OK] Guild UID: $cleaned", LogStyle.SUCCESS_GREEN, true)
             if (_uiState.value.setupStage == SetupStage.AWAITING_GUILD_UID) {
                 launchFinalCreationFlow(cleaned)
             } else {
@@ -419,7 +425,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 creationPercent = 0,
                 creationDoneCount = 0,
                 creationTotalCount = count,
-                creationStageText = "Initializing $count-bot squad...",
+                creationStageText = "Creating $count bots...",
                 isBusy = true
             )
         }
@@ -466,8 +472,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             var polls = 0
             while (isActive && polls < 180) {
                 polls++
-                val progResult = bridge.fetchProgress(serverUrl)
-                val prog = progResult.getOrNull()
+                val prog = bridge.fetchProgress(serverUrl).getOrNull()
                 if (prog != null) {
                     if (prog.creating) sawCreatingTrue = true
                     val total = prog.total.takeIf { it > 0 } ?: targetCount.coerceAtLeast(1)
@@ -497,7 +502,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 delay(600L)
             }
 
-            // Final refresh & transition to live Summary
             _uiState.update {
                 it.copy(
                     isBusy = false,
@@ -551,9 +555,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun authRegister(username: String, password: String) {
         viewModelScope.launch {
             firebase.registerUser(username, password)
-                .onSuccess {
-                    appendLog("[FIREBASE AUTH] Registered '$username'. Now login.", LogStyle.SUCCESS_GREEN, true)
-                }
+                .onSuccess { appendLog("[AUTH] Registered '$username'. Now login.", LogStyle.SUCCESS_GREEN, true) }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE, true) }
 
             if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
@@ -567,7 +569,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             firebase.loginUser(username, password)
                 .onSuccess { session ->
                     _uiState.update { it.copy(authSession = session, userHistory = session.guilds) }
-                    appendLog("[FIREBASE AUTH] Logged in as '${session.username}' (${session.credits} credits).", LogStyle.SUCCESS_GREEN, true)
+                    appendLog("[AUTH] Logged in as '${session.username}'.", LogStyle.SUCCESS_GREEN, true)
                 }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE, true) }
 
@@ -631,9 +633,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             firebase.redeemCoupon(username, code)
                 .onSuccess { (added, balance) ->
                     _uiState.update { it.copy(authSession = it.authSession.copy(credits = balance)) }
-                    appendLog("[FIREBASE] Redeemed +$added credits. Balance=$balance.", LogStyle.SUCCESS_GREEN, true)
+                    appendLog("[COUPON] +$added credits. Balance=$balance.", LogStyle.SUCCESS_GREEN, true)
                 }
-                .onFailure { appendLog("[ERR] Redeem failed: ${it.message}", LogStyle.ERROR_ROSE) }
+                .onFailure { appendLog("[ERR] ${it.message}", LogStyle.ERROR_ROSE) }
 
             if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
                 bridge.userRedeemCoupon(_uiState.value.serverUrl, code)
@@ -659,7 +661,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         if (username.isBlank()) return
         viewModelScope.launch {
             firebase.changePassword(username, oldPw, newPw)
-                .onSuccess { appendLog("[FIREBASE AUTH] Password updated.", LogStyle.SUCCESS_GREEN) }
+                .onSuccess { appendLog("[AUTH] Password updated.", LogStyle.SUCCESS_GREEN) }
                 .onFailure { appendLog("[AUTH ERR] ${it.message}", LogStyle.ERROR_ROSE) }
 
             if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) {
@@ -724,7 +726,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             firebase.adminCreateCoupon(credits)
                 .onSuccess { code ->
-                    appendLog("[ADMIN] Created coupon $code ($credits cr) in Firebase.", LogStyle.SUCCESS_GREEN, true)
+                    appendLog("[ADMIN] Coupon created: $code ($credits cr).", LogStyle.SUCCESS_GREEN, true)
                     refreshAdminPanel()
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
@@ -740,7 +742,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             firebase.adminAddCredits(username, amount)
                 .onSuccess { bal ->
-                    appendLog("[ADMIN] $username balance -> $bal in Firebase.", LogStyle.SUCCESS_GREEN)
+                    appendLog("[ADMIN] $username balance -> $bal.", LogStyle.SUCCESS_GREEN)
                     refreshAdminPanel()
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
@@ -756,7 +758,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             firebase.adminCreateNotice(title, msg)
                 .onSuccess {
-                    appendLog("[ADMIN] Notice published to Firebase.", LogStyle.SUCCESS_GREEN)
+                    appendLog("[ADMIN] Notice published.", LogStyle.SUCCESS_GREEN)
                     refreshAdminPanel()
                 }
                 .onFailure { appendLog("[ADMIN ERR] ${it.message}", LogStyle.ERROR_ROSE) }
@@ -778,7 +780,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             firebase.saveSharedBackendConfig(normalized, FirebaseRealtimeClient.FIXED_ADMIN_USERNAME)
                 .onSuccess { saved ->
                     _uiState.update { it.copy(adminApiMessage = "Saved ($saved) — connecting...") }
-                    appendLog("[ADMIN] Shared API updated in Firebase: $saved", LogStyle.SUCCESS_GREEN, true)
+                    appendLog("[ADMIN] Shared API updated: $saved", LogStyle.SUCCESS_GREEN, true)
                     connectToBackend(saved, startPollingIfUp = true)
                 }
                 .onFailure { err ->
@@ -863,24 +865,32 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun processCommand(input: String) {
-        val lower = input.lowercase(Locale.US)
+        val trimmed = input.trim()
+        val lower = trimmed.lowercase(Locale.US)
         val state = _uiState.value
-        appendLog("> $input", LogStyle.PROMPT_BLUE)
+        appendLog("> $trimmed", LogStyle.PROMPT_BLUE)
 
         when {
+            state.setupStage == SetupStage.AWAITING_REGION -> {
+                when (lower) {
+                    "1", "bd" -> selectRegion(Region.BANGLADESH)
+                    "2", "ind" -> selectRegion(Region.INDIA)
+                    else -> appendLog("[ERR] Type 1 (BD) or 2 (IND) and press Send.", LogStyle.ERROR_ROSE)
+                }
+            }
             state.setupStage == SetupStage.AWAITING_BOT_COUNT -> {
                 val n = lower.toIntOrNull()
                 if (n != null && n in 1..4) selectBotCountStep(n)
-                else appendLog("[ERR] Choose 1, 2, 3, or 4 bots.", LogStyle.ERROR_ROSE)
+                else appendLog("[ERR] Type 1, 2, 3, or 4 and press Send.", LogStyle.ERROR_ROSE)
             }
             state.setupStage == SetupStage.AWAITING_REJOIN -> {
                 when (lower) {
                     "1", "on", "yes", "y", "true" -> selectRejoinStep(true)
                     "2", "off", "no", "n", "false" -> selectRejoinStep(false)
-                    else -> appendLog("[ERR] Enter 1 (Rejoin ON) or 2 (Rejoin OFF).", LogStyle.ERROR_ROSE)
+                    else -> appendLog("[ERR] Type 1 (ON) or 2 (OFF) and press Send.", LogStyle.ERROR_ROSE)
                 }
             }
-            state.setupStage == SetupStage.AWAITING_GUILD_UID -> setGuildUid(input)
+            state.setupStage == SetupStage.AWAITING_GUILD_UID -> setGuildUid(trimmed)
             lower == "start" -> startEngine()
             lower == "stop" || lower == "pauseall" -> stopEngine()
             lower == "restart" -> restartEngine()
@@ -893,13 +903,13 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 val n = lower.removePrefix("create ").trim().toIntOrNull() ?: 4
                 createTeamOnBackend(n)
             }
-            else -> appendLog("[?] Use START or command: ping | stats | clan <uid> | stop", LogStyle.MUTED)
+            else -> appendLog("[?] Tap START or enter: ping | stats | clan <uid> | stop", LogStyle.MUTED)
         }
     }
 
     private fun requireConnected(endpointLabel: String): Boolean {
         if (_uiState.value.serverConnectionState is ServerConnectionState.Connected) return true
-        appendLog("[OFFLINE] Connect Python backend (:20000) before $endpointLabel.", LogStyle.ERROR_ROSE, true)
+        appendLog("[OFFLINE] Server unavailable.", LogStyle.ERROR_ROSE, true)
         return false
     }
 
@@ -943,18 +953,28 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             s.liveClanInfo?.totalGlory ?: 0,
             s.liveTeams.sumOf { it.groupGlory }
         )
-        val stageText = when (s.setupStage) {
-            SetupStage.AWAITING_BOT_COUNT -> "Select Bots (1-4)"
-            SetupStage.AWAITING_REJOIN -> "Select Rejoin (1=ON / 2=OFF)"
-            SetupStage.AWAITING_GUILD_UID -> "Enter Guild UID"
-            SetupStage.CREATING_BOTS -> "Creating Bots ${s.creationDoneCount}/${s.creationTotalCount} (${s.creationPercent}%)"
-            else -> ""
-        }
-        val pct: Int? = if (s.setupStage == SetupStage.CREATING_BOTS || s.bridgeStats?.creating == true) {
-            s.creationPercent
+        val isCreating = s.setupStage == SetupStage.CREATING_BOTS || s.bridgeStats?.progressState?.creating == true
+        val isSummaryMode = s.setupStage == SetupStage.ACTIVE_SESSION || isCreating || s.liveTeams.isNotEmpty()
+        val summaryLines = if (isSummaryMode) {
+            ConsoleFormatters.buildLiveSummaryAsciiLines(
+                connectionState = s.serverConnectionState,
+                region = s.selectedRegion,
+                guildUid = s.guildUid,
+                rejoinEnabled = s.rejoinEnabled,
+                stats = s.bridgeStats,
+                liveTeams = s.liveTeams,
+                liveClanInfo = s.liveClanInfo,
+                isCreating = isCreating,
+                creationPercent = s.creationPercent,
+                creationDoneCount = s.creationDoneCount,
+                creationTotalCount = s.creationTotalCount,
+                creationStageText = s.creationStageText
+            )
         } else {
-            null
+            emptyList()
         }
+        val pct: Int? = if (isCreating) s.creationPercent else null
+
         OverlayStateBridge.publishSnapshot(
             OverlaySnapshot(
                 isConnected = connected,
@@ -966,8 +986,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 totalBots = s.bridgeStats?.totalAccounts ?: 0,
                 totalMatches = s.bridgeStats?.totalMatches ?: 0,
                 creationPercent = pct,
-                statusText = if (connected) "Live" else "Offline",
-                stagePrompt = stageText
+                statusText = if (connected) "Running" else "Offline",
+                stagePrompt = "",
+                isActiveSummary = isSummaryMode,
+                summaryLines = summaryLines,
+                terminalLines = s.logs
             )
         )
     }
@@ -977,7 +1000,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun appendLogs(newLines: List<ConsoleLogLine>) {
-        _uiState.update { it.copy(logs = (it.logs + newLines).takeLast(120)) }
+        _uiState.update { it.copy(logs = (it.logs + newLines).takeLast(160)) }
+        publishOverlaySnapshot()
     }
 
     private fun newLog(text: String, style: LogStyle, showAccentBar: Boolean = false): ConsoleLogLine =

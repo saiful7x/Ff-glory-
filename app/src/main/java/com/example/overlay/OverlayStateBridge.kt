@@ -1,5 +1,6 @@
 package com.example.overlay
 
+import com.example.domain.model.ConsoleLogLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,7 +16,10 @@ data class OverlaySnapshot(
     val totalMatches: Int = 0,
     val creationPercent: Int? = null,
     val statusText: String = "Offline",
-    val stagePrompt: String = ""
+    val stagePrompt: String = "",
+    val isActiveSummary: Boolean = false,
+    val summaryLines: List<ConsoleLogLine> = emptyList(),
+    val terminalLines: List<ConsoleLogLine> = emptyList()
 )
 
 object OverlayStateBridge {

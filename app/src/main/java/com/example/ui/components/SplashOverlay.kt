@@ -209,7 +209,7 @@ fun SplashOverlay(
                                 .background(palette.obsidianBg)
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.ic_saiful_emblem_1796567204048),
+                                painter = painterResource(R.drawable.ic_ff_ops_logo),
                                 contentDescription = stringResource(R.string.cd_app_emblem),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

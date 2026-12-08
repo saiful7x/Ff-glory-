@@ -1,11 +1,20 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,59 +23,59 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.PersonAddAlt1
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.BridgeStatsSnapshot
 import com.example.domain.model.ClanSnapshot
-import com.example.domain.model.FirebaseSyncState
+import com.example.domain.model.ConsoleLogLine
 import com.example.domain.model.LiveTeamGroup
 import com.example.domain.model.NoticeItem
 import com.example.domain.model.Region
 import com.example.domain.model.ServerConnectionState
 import com.example.domain.model.SetupStage
 import com.example.ui.theme.SaifulTheme
+import com.example.ui.viewmodel.ConsoleFormatters
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun LiveConsoleCard(
+    logs: List<ConsoleLogLine>,
     bridgeStats: BridgeStatsSnapshot?,
     liveTeams: List<LiveTeamGroup>,
     liveClanInfo: ClanSnapshot?,
@@ -81,41 +90,68 @@ fun LiveConsoleCard(
     creationStageText: String,
     overlayActive: Boolean,
     serverConnectionState: ServerConnectionState,
-    firebaseSyncState: FirebaseSyncState,
-    onSelectBotCountStep: (Int) -> Unit,
-    onSelectRejoinStep: (Boolean) -> Unit,
-    onConfirmGuildStep: (String) -> Unit,
-    onSelectRegion: (Region) -> Unit,
     onToggleOverlay: () -> Unit,
     onOpenAuthAdmin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = SaifulTheme.palette
+    val listState = rememberLazyListState()
 
-    val statusBadgeText: String
-    val statusBadgeColor: Color
-    val statusBadgeBg: Color
-    val statusBadgeBorder: Color
+    val isCreating = setupStage == SetupStage.CREATING_BOTS || bridgeStats?.progressState?.creating == true
+    val showLiveSummary = setupStage == SetupStage.ACTIVE_SESSION || isCreating || liveTeams.isNotEmpty()
 
-    when (serverConnectionState) {
-        is ServerConnectionState.Connected -> {
-            statusBadgeText = "${stringResource(R.string.mode_server_connected)} • ${serverConnectionState.latencyMs}ms"
-            statusBadgeColor = palette.neonGreen
-            statusBadgeBg = palette.runningPillBg
-            statusBadgeBorder = palette.runningPillBorder
+    val displayedLines: List<ConsoleLogLine> = remember(
+        showLiveSummary,
+        logs,
+        serverConnectionState,
+        selectedRegion,
+        guildUid,
+        rejoinEnabled,
+        bridgeStats,
+        liveTeams,
+        liveClanInfo,
+        isCreating,
+        creationPercent,
+        creationDoneCount,
+        creationTotalCount,
+        creationStageText
+    ) {
+        if (showLiveSummary) {
+            ConsoleFormatters.buildLiveSummaryAsciiLines(
+                connectionState = serverConnectionState,
+                region = selectedRegion,
+                guildUid = guildUid,
+                rejoinEnabled = rejoinEnabled,
+                stats = bridgeStats,
+                liveTeams = liveTeams,
+                liveClanInfo = liveClanInfo,
+                isCreating = isCreating,
+                creationPercent = creationPercent,
+                creationDoneCount = creationDoneCount,
+                creationTotalCount = creationTotalCount,
+                creationStageText = creationStageText
+            )
+        } else {
+            logs
         }
-        ServerConnectionState.Checking -> {
-            statusBadgeText = "CHECKING..."
-            statusBadgeColor = palette.neonCyan
-            statusBadgeBg = palette.restartButtonBg
-            statusBadgeBorder = palette.restartButtonBorder
+    }
+
+    LaunchedEffect(displayedLines.size, showLiveSummary) {
+        if (!showLiveSummary && displayedLines.isNotEmpty()) {
+            listState.animateScrollToItem(displayedLines.lastIndex)
         }
-        is ServerConnectionState.Unreachable, ServerConnectionState.NotConfigured -> {
-            statusBadgeText = stringResource(R.string.mode_server_offline)
-            statusBadgeColor = palette.neonRose
-            statusBadgeBg = palette.stopButtonBg
-            statusBadgeBorder = palette.stopButtonBorder
-        }
+    }
+
+    val isConnected = serverConnectionState is ServerConnectionState.Connected
+    val statusBadgeText = when (serverConnectionState) {
+        is ServerConnectionState.Connected -> stringResource(R.string.mode_server_connected)
+        ServerConnectionState.Checking -> "CHECKING"
+        else -> stringResource(R.string.mode_server_offline)
+    }
+    val statusBadgeColor = when (serverConnectionState) {
+        is ServerConnectionState.Connected -> palette.neonGreen
+        ServerConnectionState.Checking -> palette.neonCyan
+        else -> palette.neonRose
     }
 
     Box(
@@ -136,7 +172,7 @@ fun LiveConsoleCard(
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal Clean Top Chrome Bar (No All/Server/Client, No Quick-Chips Strip)
+            // Top Chrome Bar matching screenshot (Dots + LIVE CONSOLE | ONLINE + Overlay + Auth/Admin)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -153,7 +189,7 @@ fun LiveConsoleCard(
                     TrafficDot(color = palette.neonGreen)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "SUMMARY",
+                        text = stringResource(R.string.brand_console_title),
                         style = MaterialTheme.typography.labelLarge,
                         color = palette.textSecondary,
                         letterSpacing = 1.2.sp
@@ -161,30 +197,15 @@ fun LiveConsoleCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Text(
+                        text = statusBadgeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusBadgeColor,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(statusBadgeBg)
-                            .border(1.dp, statusBadgeBorder, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .padding(end = 4.dp)
                             .testTag("mode_status_badge")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Dns,
-                            contentDescription = null,
-                            tint = statusBadgeColor,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = statusBadgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = statusBadgeColor,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                    )
 
                     IconButton(
                         onClick = onToggleOverlay,
@@ -192,7 +213,7 @@ fun LiveConsoleCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PictureInPictureAlt,
-                            contentDescription = "Toggle Floating Display Overlay",
+                            contentDescription = "Toggle Display Floating Overlay",
                             tint = if (overlayActive) palette.neonGreen else palette.neonCyanSoft,
                             modifier = Modifier.size(20.dp)
                         )
@@ -203,10 +224,10 @@ fun LiveConsoleCard(
                         modifier = Modifier.testTag("auth_admin_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AdminPanelSettings,
-                            contentDescription = "Auth and Admin Panel",
-                            tint = palette.neonMagenta,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = Icons.Rounded.PersonAddAlt1,
+                            contentDescription = "User Account and Admin Panel",
+                            tint = palette.neonRose,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -236,248 +257,186 @@ fun LiveConsoleCard(
 
             HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.7f), thickness = 1.dp)
 
-            // Main Viewport: Step-by-Step Interactive Wizard OR Clean Summary Dashboard (No watermark image)
+            // Clean Dark Terminal Viewport (No watermark image, pure ASCII terminal lines)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                when (setupStage) {
-                    SetupStage.AWAITING_BOT_COUNT -> {
-                        StepBotSelectView(
-                            selectedRegion = selectedRegion,
-                            onSelectBots = onSelectBotCountStep,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    SetupStage.AWAITING_REJOIN -> {
-                        StepRejoinSelectView(
-                            onSelectRejoin = onSelectRejoinStep,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    SetupStage.AWAITING_GUILD_UID -> {
-                        StepGuildInputView(
-                            initialGuildUid = guildUid,
-                            onConfirmGuild = onConfirmGuildStep,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    else -> {
-                        LiveDashboardBox(
-                            connectionState = serverConnectionState,
-                            firebaseSyncState = firebaseSyncState,
-                            selectedRegion = selectedRegion,
-                            guildUid = guildUid,
-                            rejoinEnabled = rejoinEnabled,
-                            setupStage = setupStage,
-                            creationPercent = creationPercent,
-                            creationDoneCount = creationDoneCount,
-                            creationTotalCount = creationTotalCount,
-                            creationStageText = creationStageText,
-                            bridgeStats = bridgeStats,
-                            liveTeams = liveTeams,
-                            liveClanInfo = liveClanInfo,
-                            onSelectRegion = onSelectRegion,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StepBotSelectView(
-    selectedRegion: Region,
-    onSelectBots: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = SaifulTheme.palette
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = palette.neonCyan)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "STEP 1 / 3 • SELECT BOT COUNT",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.neonCyan,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Text(
-            text = "Region: ${selectedRegion.displayName} — Select how many bots to create (25% progress per bot):",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(
-                1 to "1 Bot (25% / bot)",
-                2 to "2 Bots (Duo)",
-                3 to "3 Bots (Trio)",
-                4 to "4 Bots (Full Squad)"
-            ).forEach { (count, title) ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.panelSurface)
-                        .border(1.3.dp, palette.neonCyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Button) { onSelectBots(count) }
-                        .padding(horizontal = 16.dp)
-                        .testTag("step_bot_count_$count")
+                        .fillMaxSize()
+                        .testTag("console_log_list"),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 10.dp,
+                        bottom = 78.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = "[$count] $title",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.neonGreen,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Select →",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.neonCyan
-                    )
+                    items(
+                        items = displayedLines,
+                        key = { it.id }
+                    ) { line ->
+                        ConsoleLogRow(line = line)
+                    }
                 }
+
+                // Bottom-right Animated Glowing RGB Ring SGP Button (matches A9X ring in screenshot)
+                GlowingSgpRingButton(
+                    isConnected = isConnected,
+                    overlayActive = overlayActive,
+                    onClick = onToggleOverlay,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp)
+                        .testTag("glowing_sgp_overlay_button")
+                )
             }
         }
     }
 }
 
 @Composable
-private fun StepRejoinSelectView(
-    onSelectRejoin: (Boolean) -> Unit,
+private fun GlowingSgpRingButton(
+    isConnected: Boolean,
+    overlayActive: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = SaifulTheme.palette
-    Column(
+    val infiniteTransition = rememberInfiniteTransition(label = "sgp_ring_glow")
+    val rotationDeg by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring_rotation"
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
+
+    Box(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .size(62.dp)
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Toggle Floating Display Overlay",
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Autorenew, contentDescription = null, tint = palette.neonAmber)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "STEP 2 / 3 • AUTO REJOIN MODE",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.neonAmber,
-                fontWeight = FontWeight.Bold
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val radius = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+
+            // Outer soft neon aura
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        palette.neonCyan.copy(alpha = 0.42f * pulseAlpha),
+                        palette.neonMagenta.copy(alpha = 0.25f * pulseAlpha),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+
+            // Dark center core
+            drawCircle(
+                color = palette.panelSurface,
+                radius = radius - 6.dp.toPx(),
+                center = center
+            )
+
+            // Rotating rainbow neon lighting ring
+            rotate(degrees = rotationDeg, pivot = center) {
+                val ringRadius = radius - 5.dp.toPx()
+                drawCircle(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            palette.neonCyan,
+                            palette.neonPurple,
+                            palette.neonMagenta,
+                            palette.neonAmber,
+                            palette.neonGreen,
+                            palette.neonCyan
+                        ),
+                        center = center
+                    ),
+                    radius = ringRadius,
+                    center = center,
+                    style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                // Bright lighting spark dots on ring
+                val rad1 = Math.toRadians(0.0)
+                val rad2 = Math.toRadians(180.0)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f),
+                    radius = 2.4.dp.toPx(),
+                    center = Offset(
+                        center.x + (ringRadius * cos(rad1)).toFloat(),
+                        center.y + (ringRadius * sin(rad1)).toFloat()
+                    )
+                )
+                drawCircle(
+                    color = palette.neonCyan,
+                    radius = 2.4.dp.toPx(),
+                    center = Offset(
+                        center.x + (ringRadius * cos(rad2)).toFloat(),
+                        center.y + (ringRadius * sin(rad2)).toFloat()
+                    )
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(palette.obsidianBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_ff_ops_logo),
+                contentDescription = stringResource(R.string.cd_app_emblem),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
-        Text(
-            text = "Choose whether bots should automatically rejoin matches:",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.neonGreen.copy(alpha = 0.12f))
-                .border(1.5.dp, palette.neonGreen, RoundedCornerShape(14.dp))
-                .clickable(role = Role.Button) { onSelectRejoin(true) }
-                .padding(horizontal = 16.dp)
-                .testTag("step_rejoin_on")
-        ) {
-            Text("[1] Rejoin ON", style = MaterialTheme.typography.titleSmall, color = palette.neonGreen, fontWeight = FontWeight.Bold)
-            Text("Auto Rejoin Enabled →", style = MaterialTheme.typography.labelSmall, color = palette.neonGreen)
-        }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.neonRose.copy(alpha = 0.1f))
-                .border(1.5.dp, palette.neonRose, RoundedCornerShape(14.dp))
-                .clickable(role = Role.Button) { onSelectRejoin(false) }
-                .padding(horizontal = 16.dp)
-                .testTag("step_rejoin_off")
-        ) {
-            Text("[2] Rejoin OFF", style = MaterialTheme.typography.titleSmall, color = palette.neonRose, fontWeight = FontWeight.Bold)
-            Text("Single Run →", style = MaterialTheme.typography.labelSmall, color = palette.neonRose)
-        }
-    }
-}
-
-@Composable
-private fun StepGuildInputView(
-    initialGuildUid: String,
-    onConfirmGuild: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = SaifulTheme.palette
-    var guildText by remember(initialGuildUid) { mutableStateOf(initialGuildUid) }
-    val valid = guildText.length in 5..12 && guildText.all { it.isDigit() }
-
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "STEP 3 / 3 • ENTER GUILD / CLAN UID",
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.neonPurple,
-            fontWeight = FontWeight.Bold
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 6.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(palette.obsidianBg)
+                .padding(1.5.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        overlayActive -> palette.neonCyan.copy(alpha = pulseAlpha)
+                        isConnected -> palette.neonGreen.copy(alpha = pulseAlpha)
+                        else -> palette.neonRose
+                    }
+                )
         )
-        Text(
-            text = "Enter your numeric Guild UID (5–12 digits), then tap Create & Launch:",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
-        OutlinedTextField(
-            value = guildText,
-            onValueChange = { v -> if (v.all { it.isDigit() } && v.length <= 12) guildText = v },
-            label = { Text("Guild UID") },
-            placeholder = { Text("e.g. 3108065184") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = palette.neonCyan,
-                unfocusedBorderColor = palette.borderSubtle,
-                focusedLabelColor = palette.neonCyan,
-                focusedTextColor = palette.textPrimary,
-                unfocusedTextColor = palette.textPrimary
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("step_guild_uid_input")
-        )
-        Button(
-            onClick = { onConfirmGuild(guildText) },
-            enabled = valid,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = palette.neonGreen,
-                contentColor = palette.obsidianBg,
-                disabledContainerColor = palette.elevatedWell,
-                disabledContentColor = palette.textMuted
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .testTag("step_guild_confirm_button")
-        ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Final & Create Bots", fontWeight = FontWeight.Bold)
-        }
     }
 }

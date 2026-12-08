@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,17 +46,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.EngineStatus
+import com.example.domain.model.ServerConnectionState
 import com.example.ui.theme.SaifulTheme
 
 @Composable
 fun TopHeaderBar(
     engineStatus: EngineStatus,
+    serverConnectionState: ServerConnectionState,
     formattedTimer: String,
     onVipClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = SaifulTheme.palette
     val isRunning = engineStatus == EngineStatus.RUNNING
+    val isServerConnected = serverConnectionState is ServerConnectionState.Connected
     val infiniteTransition = rememberInfiniteTransition(label = "status_dot")
     val dotAlpha by infiniteTransition.animateFloat(
         initialValue = if (isRunning) 0.35f else 0.85f,
@@ -94,9 +98,9 @@ fun TopHeaderBar(
         else -> palette.textSecondary
     }
     val statusLabel = when (engineStatus) {
-        EngineStatus.RUNNING -> "${stringResource(R.string.status_running)} • $formattedTimer"
-        EngineStatus.STOPPED -> "${stringResource(R.string.status_stopped)} • $formattedTimer"
-        EngineStatus.IDLE -> "${stringResource(R.string.status_ready)} • $formattedTimer"
+        EngineStatus.RUNNING -> "Running • $formattedTimer"
+        EngineStatus.STOPPED -> "Stopped • $formattedTimer"
+        EngineStatus.IDLE -> "Ready • $formattedTimer"
         EngineStatus.INITIALIZING -> "Init • $formattedTimer"
     }
 
@@ -116,21 +120,21 @@ fun TopHeaderBar(
                 ),
                 shape = RoundedCornerShape(22.dp)
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Emblem + Brand Title
+            // Left: Emblem + Brand Title + Connected/Offline Pill
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .border(
                             width = 1.5.dp,
@@ -144,7 +148,7 @@ fun TopHeaderBar(
                         .background(palette.obsidianBg)
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.ic_saiful_emblem_1796567204048),
+                        painter = painterResource(R.drawable.ic_ff_ops_logo),
                         contentDescription = stringResource(R.string.cd_app_emblem),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -153,23 +157,51 @@ fun TopHeaderBar(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Text(
-                    text = stringResource(R.string.brand_header),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = stringResource(R.string.brand_header),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isServerConnected) palette.runningPillBg else palette.stopButtonBg)
+                            .border(
+                                1.dp,
+                                if (isServerConnected) palette.runningPillBorder else palette.stopButtonBorder,
+                                CircleShape
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isServerConnected) palette.neonGreen else palette.neonRose)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isServerConnected) "Connected" else "Offline",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = if (isServerConnected) palette.neonGreen else palette.neonRose,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             // Right: VIP Badge + Running Timer Pill
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // VIP Badge (tappable to open Engine Diagnostics & Compatibility)
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -218,14 +250,13 @@ fun TopHeaderBar(
                     }
                 }
 
-                // Running Timer Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(pillBg)
                         .border(width = 1.dp, color = pillBorder, shape = CircleShape)
-                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                         .testTag("running_timer_pill")
                 ) {
                     Box(
